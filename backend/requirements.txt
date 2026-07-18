@@ -1,7 +1,1 @@
-fastapi
-uvicorn[standard]
 mcp
-qdrant-client
-psycopg[binary]
-python-jose[cryptography]
-pydantic-settings

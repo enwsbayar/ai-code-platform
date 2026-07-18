@@ -1,26 +1,16 @@
-from mcp.server.fastmcp import FastMCP
+"""Week 1 goal: prove Cline can connect to a server we wrote and call a tool on it.
+No real logic yet — just a tool that says hello back.
+"""
 
-from . import audit, rag
-from .auth import require_role
+from mcp.server.fastmcp import FastMCP
 
 mcp = FastMCP("ai-code-platform")
 
 
 @mcp.tool()
-def search_context(query: str, token: str, top_k: int = 5) -> list[dict]:
-    """Search internal coding standards / ADRs / security rules relevant to `query`.
-
-    `token` is the caller's JWT, required on every call for auth + audit.
-    """
-    claims = require_role(token, allowed=("admin", "developer"))
-    results = rag.search_context(query, top_k=top_k)
-    audit.log_query(
-        user_id=claims["sub"],
-        role=claims["role"],
-        query=query,
-        retrieved_doc_ids=[r["id"] for r in results],
-    )
-    return results
+def hello(name: str) -> str:
+    """Say hello. Used only to confirm Cline <-> MCP server connection works."""
+    return f"Hello, {name}! The MCP server is connected."
 
 
 if __name__ == "__main__":
