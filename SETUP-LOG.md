@@ -56,3 +56,24 @@ Cline, `ai-code-platform` server'ındaki `hello` tool'unu `{"name": "Enes"}` par
 > `Hello, Enes! The MCP server is connected.`
 
 **Sonuç: Cline ↔ kendi yazdığımız kod arasındaki bağlantı kanıtlandı.** Hafta 1'in en kritik hedefi (madde 11) tamamlandı. Bundan sonraki hafta, `hello` yerine gerçek işler yapan tool'lar (doküman arama, kayıt tutma) yazılacak.
+
+## 6. Embedding modeli kararı — TAMAMLANDI ✅
+- İki seçenek değerlendirildi: yerel/ücretsiz model (sentence-transformers) vs OpenAI API (ücretli)
+- **Karar: yerel model.** Sebep: para/API key derdi yok, staj için kurulumu basit, MVP için kalitesi yeterli
+- `backend/requirements.txt`'e `sentence-transformers` eklendi, `pip install -r requirements.txt` ile kuruldu (~500 MB, PyTorch dahil)
+- `backend/mcp_server/rag.py` oluşturuldu — `all-MiniLM-L6-v2` modelini kullanan bir `embed(text)` fonksiyonu içeriyor
+
+### Doğrulama testi
+Terminalde çalıştırıldı:
+```
+python mcp_server/rag.py
+```
+Çıktı:
+```
+Vector length: 384
+First 5 num: [-0.034477267414331436, 0.031023245304822922, ...]
+```
+**Sonuç:** Model doğru çalışıyor, her metni 384 sayılık bir vektöre çeviriyor. Henüz Qdrant'a kaydetme/arama yapılmadı — sıradaki adım bu (Hafta 2 konusu).
+
+## Not: Backend dili neden Python
+E-postadaki "Backend Modu: Spring Rules, Java Coding Standards" cümlesi, platformun **desteklediği** proje türlerinden biri (Java/Spring projelerine kural önerebilme yeteneği) — platformun **kendi backend'inin** hangi dille yazılacağıyla ilgili değil. AI/RAG/MCP ekosisteminde endüstri standardı Python olduğu için (kütüphane olgunluğu, MCP SDK desteği), platformun kendi backend'i Python ile yazılıyor. Şirketler genelde ana sistemleri bir dilde (örn. Java), AI/RAG gibi özel servisleri ayrı bir dilde (Python) yazıp API ile bağlar — bu normal bir mimari. Kesinleştirmek için mentor'a teyit sorusu sorulması öneriliyor.
