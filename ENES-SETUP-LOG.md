@@ -1,6 +1,6 @@
-# Kurulum Günlüğü (Setup Log)
+# Enes'in İlerleme Günlüğü
 
-Bu dosya, projeyi sıfırdan kurarken yaptığımız adımların **gerçek, uygulanmış** kaydı. `WEEK1.md`'deki maddeler "ne/neden/nasıl" anlatıyor, bu dosya ise "biz tam olarak ne yaptık" diyor — yeni katılan biri bunu takip ederek aynı noktaya gelebilir.
+Bu dosya, Enes'in projede attığı adımların **gerçek, uygulanmış** kaydı. `PLAN.md`'deki maddeler "ne/neden/nasıl" anlatıyor (yapılacaklar), bu dosya ise "ben tam olarak ne yaptım" diyor.
 
 ---
 
