@@ -4,6 +4,9 @@ An enterprise-capable layer on top of Cline (open-source VS Code coding agent), 
 
 ## Status
 
-Week 1 — just getting started. Setting up Cline, Docker (Qdrant + Postgres), and a minimal MCP server to prove the connection works.
+Cline is connected to a custom MCP server (`backend/mcp_server/server.py`) and a local embedding model is working (`rag.py`). Qdrant/Postgres via Docker have not been started yet. See [PLAN.md](PLAN.md) for the full task list (Weeks 1-3) and [ENES-SETUP-LOG.md](ENES-SETUP-LOG.md) for a step-by-step record of what's actually been done.
 
-More docs (architecture, weekly plan) will be added as the project progresses.
+## Docs
+
+- [PLAN.md](PLAN.md) — task checklist, organized by week, each item explained as What/Why/How
+- [ENES-SETUP-LOG.md](ENES-SETUP-LOG.md) — real, hands-on record of setup steps taken
