@@ -43,5 +43,8 @@
 		"source.organizeImports.biome": "always"
 	},
 	// Disable auto-forwarding ports to prevent Simple Browser from opening the Vite dev server
-	"remote.autoForwardPorts": false
+	"remote.autoForwardPorts": false,
+	// This folder has no .git of its own; the real repo (ai-code-platform) is one level up.
+	// Let Source Control detect and use that parent repo instead of showing no repo at all.
+	"git.openRepositoryInParentFolders": "always"
 }
