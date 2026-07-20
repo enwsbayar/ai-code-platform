@@ -1,6 +1,7 @@
 import type { Boolean, EmptyRequest } from "@shared/proto/cline/common"
 import { useCallback, useEffect } from "react"
 import AccountView from "./components/account/AccountView"
+import LoginView from "./components/auth/LoginView"
 import ChatView from "./components/chat/ChatView"
 import HistoryView from "./components/history/HistoryView"
 import MarketplaceView from "./components/marketplace/MarketplaceView"
@@ -10,6 +11,7 @@ import OnboardingView from "./components/onboarding/OnboardingView"
 import SettingsView from "./components/settings/SettingsView"
 import WorktreesView from "./components/worktrees/WorktreesView"
 import { useClineAuth } from "./context/ClineAuthContext"
+import { useEnterpriseAuth } from "./context/EnterpriseAuthContext"
 import { useExtensionState } from "./context/ExtensionStateContext"
 import { Providers } from "./Providers"
 import { UiServiceClient } from "./services/grpc-client"
@@ -41,6 +43,7 @@ const AppContent = () => {
 	} = useExtensionState()
 
 	const { clineUser, organizations, activeOrganization } = useClineAuth()
+	const { isAuthenticated, isLoading: isAuthLoading, error: authError, login } = useEnterpriseAuth()
 
 	const showUpdateAnnouncementModal = useCallback(() => {
 		setShowAnnouncement(true)
@@ -67,6 +70,10 @@ const AppContent = () => {
 			openClinePassSubscriptionIfPending(clineUser.appBaseUrl)
 		}
 	}, [clineUser?.uid, clineUser?.appBaseUrl])
+
+	if (!isAuthenticated) {
+		return <LoginView error={authError} isLoading={isAuthLoading} onLogin={login} />
+	}
 
 	if (!didHydrateState) {
 		return null
