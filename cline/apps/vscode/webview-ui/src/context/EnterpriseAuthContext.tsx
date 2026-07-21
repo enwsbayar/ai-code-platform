@@ -10,12 +10,18 @@ interface EnterpriseAuthContextType {
 
 const EnterpriseAuthContext = createContext<EnterpriseAuthContextType | undefined>(undefined)
 
-// TODO: replace with a real call to the RBAC/JWT backend service once it exists (Faz 1).
-// Should become a grpc-client call, mirroring how AccountServiceClient talks to the extension host.
-async function mockLogin(username: string, password: string): Promise<void> {
-	await new Promise((resolve) => setTimeout(resolve, 600))
-	if (!username.trim() || !password.trim()) {
-		throw new Error("Kullanıcı adı ve şifre boş bırakılamaz.")
+async function apiLogin(username: string, password: string): Promise<void> {
+	const response = await fetch("http://localhost:8000/auth/login", {
+		method: "POST",
+		headers: {
+			"Content-Type": "application/json",
+		},
+		body: JSON.stringify({ username, password }),
+	})
+
+	if (!response.ok) {
+		const data = await response.json()
+		throw new Error(data.detail || "Giriş başarısız oldu.")
 	}
 }
 
@@ -28,7 +34,7 @@ export function EnterpriseAuthProvider({ children }: { children: ReactNode }) {
 		setIsLoading(true)
 		setError(undefined)
 		try {
-			await mockLogin(username, password)
+			await apiLogin(username, password)
 			setIsAuthenticated(true)
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Giriş başarısız oldu.")
