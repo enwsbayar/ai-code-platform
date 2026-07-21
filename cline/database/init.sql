@@ -6,11 +6,16 @@ CREATE TABLE roles (
 
 -- KULLANICILAR
 CREATE TABLE users (
-  id            SERIAL PRIMARY KEY,
-  email         VARCHAR(255) NOT NULL UNIQUE,
-  password_hash VARCHAR(255) NOT NULL,
-  role_id       INTEGER NOT NULL REFERENCES roles(id),
-  created_at    TIMESTAMP NOT NULL DEFAULT NOW()
+  id               SERIAL PRIMARY KEY,
+  email            VARCHAR(255) NOT NULL UNIQUE,
+  password_hash    VARCHAR(255) NOT NULL DEFAULT '',
+  first_name       VARCHAR(100),
+  last_name        VARCHAR(100),
+  title            VARCHAR(150),
+  department       VARCHAR(150),
+  role_id          INTEGER NOT NULL REFERENCES roles(id),
+  is_password_set  BOOLEAN NOT NULL DEFAULT false,
+  created_at       TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
 -- PROJELER

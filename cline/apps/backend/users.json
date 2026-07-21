@@ -8,6 +8,22 @@
     "role": "manager"
   },
   {
+    "email": "user01@example.com",
+    "first_name": "Zeynep",
+    "last_name": "Akçay",
+    "title": "Team Lead",
+    "department": "Engineering",
+    "role": "manager"
+  },
+  {
+    "email": "user03@example.com",
+    "first_name": "Enes",
+    "last_name": "Bayar",
+    "title": "Frontend Developer",
+    "department": "Engineering",
+    "role": "frontend"
+  },
+  {
     "email": "sarah.johnson@company.com",
     "first_name": "Sarah",
     "last_name": "Johnson",
