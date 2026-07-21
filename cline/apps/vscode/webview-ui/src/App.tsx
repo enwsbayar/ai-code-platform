@@ -16,6 +16,8 @@ import { useExtensionState } from "./context/ExtensionStateContext"
 import { Providers } from "./Providers"
 import { UiServiceClient } from "./services/grpc-client"
 
+import SetPasswordView from "./components/auth/SetPasswordView"
+
 const AppContent = () => {
 	const {
 		didHydrateState,
@@ -43,7 +45,7 @@ const AppContent = () => {
 	} = useExtensionState()
 
 	const { clineUser, organizations, activeOrganization } = useClineAuth()
-	const { isAuthenticated, isLoading: isAuthLoading, error: authError, login } = useEnterpriseAuth()
+	const { isAuthenticated, isPasswordSet, email, isLoading: isAuthLoading, error: authError, login, setPassword } = useEnterpriseAuth()
 
 	const showUpdateAnnouncementModal = useCallback(() => {
 		setShowAnnouncement(true)
@@ -73,6 +75,10 @@ const AppContent = () => {
 
 	if (!isAuthenticated) {
 		return <LoginView error={authError} isLoading={isAuthLoading} onLogin={login} />
+	}
+
+	if (!isPasswordSet) {
+		return <SetPasswordView email={email} error={authError} isLoading={isAuthLoading} onSetPassword={setPassword} />
 	}
 
 	if (!didHydrateState) {
