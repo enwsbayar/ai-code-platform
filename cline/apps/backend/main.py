@@ -18,6 +18,10 @@ class LoginRequest(BaseModel):
     username: str
     password: str
 
+class SetPasswordRequest(BaseModel):
+    email: str
+    password: str
+
 @app.post("/auth/login")
 def login(request: LoginRequest):
     conn = get_connection()
@@ -25,13 +29,26 @@ def login(request: LoginRequest):
 
     try:
         cursor.execute(
-            "SELECT id, email, password_hash, role_id FROM users WHERE email = %s",
+            "SELECT id, email, password_hash, role_id, is_password_set FROM users WHERE email = %s",
             (request.username,)
         )
         user = cursor.fetchone()
 
         if not user:
             raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı.")
+
+        if not user["is_password_set"]:
+            token = create_access_token({
+                "sub": str(user["id"]),
+                "email": user["email"],
+                "role_id": user["role_id"]
+            })
+            return {
+                "access_token": token,
+                "token_type": "bearer",
+                "role_id": user["role_id"],
+                "is_password_set": False
+            }
 
         if not verify_password(request.password, user["password_hash"]):
             raise HTTPException(status_code=401, detail="Şifre hatalı.")
@@ -46,21 +63,12 @@ def login(request: LoginRequest):
             "access_token": token,
             "token_type": "bearer",
             "role_id": user["role_id"],
-            "is_password_set": user["is_password_set"]
+            "is_password_set": True
         }
 
     finally:
         cursor.close()
         conn.close()
-
-@app.get("/health")
-def health():
-    return {"status": "ok"}
-
-
-class SetPasswordRequest(BaseModel):
-    email: str
-    password: str
 
 @app.post("/auth/set-password")
 def set_password(request: SetPasswordRequest):
@@ -69,8 +77,8 @@ def set_password(request: SetPasswordRequest):
 
     try:
         cursor.execute(
-            "SELECT id, email, password_hash, role_id, is_password_set FROM users WHERE email = %s",
-            (request.username,)
+            "SELECT id FROM users WHERE email = %s",
+            (request.email,)
         )
         user = cursor.fetchone()
 
@@ -90,3 +98,7 @@ def set_password(request: SetPasswordRequest):
     finally:
         cursor.close()
         conn.close()
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
