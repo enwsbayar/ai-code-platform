@@ -1,0 +1,122 @@
+[
+  {
+    "email": "john.smith@company.com",
+    "first_name": "John",
+    "last_name": "Smith",
+    "title": "Team Lead",
+    "department": "Engineering",
+    "role": "manager"
+  },
+  {
+    "email": "sarah.johnson@company.com",
+    "first_name": "Sarah",
+    "last_name": "Johnson",
+    "title": "Senior Frontend Developer",
+    "department": "Engineering",
+    "role": "frontend"
+  },
+  {
+    "email": "mike.davis@company.com",
+    "first_name": "Mike",
+    "last_name": "Davis",
+    "title": "Frontend Developer",
+    "department": "Engineering",
+    "role": "frontend"
+  },
+  {
+    "email": "emily.brown@company.com",
+    "first_name": "Emily",
+    "last_name": "Brown",
+    "title": "Junior Frontend Developer",
+    "department": "Engineering",
+    "role": "frontend"
+  },
+  {
+    "email": "david.wilson@company.com",
+    "first_name": "David",
+    "last_name": "Wilson",
+    "title": "Senior Backend Developer",
+    "department": "Engineering",
+    "role": "backend"
+  },
+  {
+    "email": "jessica.taylor@company.com",
+    "first_name": "Jessica",
+    "last_name": "Taylor",
+    "title": "Backend Developer",
+    "department": "Engineering",
+    "role": "backend"
+  },
+  {
+    "email": "chris.martinez@company.com",
+    "first_name": "Chris",
+    "last_name": "Martinez",
+    "title": "Junior Backend Developer",
+    "department": "Engineering",
+    "role": "backend"
+  },
+  {
+    "email": "amanda.anderson@company.com",
+    "first_name": "Amanda",
+    "last_name": "Anderson",
+    "title": "Frontend Developer",
+    "department": "Engineering",
+    "role": "frontend"
+  },
+  {
+    "email": "robert.thomas@company.com",
+    "first_name": "Robert",
+    "last_name": "Thomas",
+    "title": "Backend Developer",
+    "department": "Engineering",
+    "role": "backend"
+  },
+  {
+    "email": "lisa.jackson@company.com",
+    "first_name": "Lisa",
+    "last_name": "Jackson",
+    "title": "Group Lead",
+    "department": "Engineering",
+    "role": "manager"
+  },
+  {
+    "email": "kevin.white@company.com",
+    "first_name": "Kevin",
+    "last_name": "White",
+    "title": "Senior Frontend Developer",
+    "department": "Engineering",
+    "role": "frontend"
+  },
+  {
+    "email": "rachel.harris@company.com",
+    "first_name": "Rachel",
+    "last_name": "Harris",
+    "title": "Senior Backend Developer",
+    "department": "Engineering",
+    "role": "backend"
+  },
+  {
+    "email": "daniel.clark@company.com",
+    "first_name": "Daniel",
+    "last_name": "Clark",
+    "title": "Junior Frontend Developer",
+    "department": "Engineering",
+    "role": "frontend"
+  },
+  {
+    "email": "stephanie.lewis@company.com",
+    "first_name": "Stephanie",
+    "last_name": "Lewis",
+    "title": "Junior Backend Developer",
+    "department": "Engineering",
+    "role": "backend"
+  },
+  {
+    "email": "james.robinson@company.com",
+    "first_name": "James",
+    "last_name": "Robinson",
+    "title": "Team Lead",
+    "department": "Engineering",
+    "role": "manager"
+  }
+]
