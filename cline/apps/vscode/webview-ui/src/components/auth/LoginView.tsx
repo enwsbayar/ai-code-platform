@@ -8,9 +8,10 @@ interface LoginViewProps {
 	isLoading: boolean
 	error: string | undefined
 	onLogin: (username: string, password: string) => void
+	onGoToSetPassword: (prefillEmail: string, mode: "create" | "reset") => void
 }
 
-const LoginView = ({ isLoading, error, onLogin }: LoginViewProps) => {
+const LoginView = ({ isLoading, error, onLogin, onGoToSetPassword }: LoginViewProps) => {
 	const [username, setUsername] = useState("")
 	const [password, setPassword] = useState("")
 
@@ -62,6 +63,24 @@ const LoginView = ({ isLoading, error, onLogin }: LoginViewProps) => {
 						{isLoading && <LoaderCircleIcon className="mr-2 size-4 animate-spin" />}
 						{isLoading ? "Giriş yapılıyor..." : "Giriş Yap"}
 					</Button>
+
+					<div className="flex w-full items-center justify-center gap-3 text-xs mt-1">
+						<button
+							className="text-button-background hover:underline disabled:opacity-50"
+							disabled={isLoading}
+							onClick={() => onGoToSetPassword(username, "create")}
+							type="button">
+							Hesap Oluştur
+						</button>
+						<span className="text-foreground/30">•</span>
+						<button
+							className="text-button-background hover:underline disabled:opacity-50"
+							disabled={isLoading}
+							onClick={() => onGoToSetPassword(username, "reset")}
+							type="button">
+							Şifremi Unuttum
+						</button>
+					</div>
 				</form>
 			</div>
 		</div>

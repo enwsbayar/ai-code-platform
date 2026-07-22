@@ -18,6 +18,16 @@ CREATE TABLE users (
   created_at       TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
+-- ŞİFRE DOĞRULAMA KODLARI (hesap oluşturma / şifremi unuttum)
+CREATE TABLE password_reset_codes (
+  id         SERIAL PRIMARY KEY,
+  email      VARCHAR(255) NOT NULL,
+  code       VARCHAR(6) NOT NULL,
+  expires_at TIMESTAMP NOT NULL,
+  used       BOOLEAN NOT NULL DEFAULT false,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
 -- PROJELER
 CREATE TABLE projects (
   id         SERIAL PRIMARY KEY,
