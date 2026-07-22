@@ -17,7 +17,7 @@ interface SetPasswordViewProps {
 	prefillEmail: string
 	isLoading: boolean
 	error: string | undefined
-	onRequestCode: (email: string) => Promise<boolean>
+	onRequestCode: (email: string) => Promise<{ success: boolean; currentRoleName?: string }>
 	onSetPassword: (email: string, code: string, password: string, role?: Role) => void
 	onBack: () => void
 }
@@ -38,14 +38,17 @@ const SetPasswordView = ({
 	const [confirmPassword, setConfirmPassword] = useState("")
 	const [role, setRole] = useState<Role | undefined>(undefined)
 	const [validationError, setValidationError] = useState<string | undefined>(undefined)
+	const [currentRoleName, setCurrentRoleName] = useState<string | undefined>(undefined)
 
 	const [roles, setRoles] = useState<AssignableRole[]>([])
 	const [rolesLoading, setRolesLoading] = useState(false)
 
 	const isCreate = mode === "create"
+	// Rolü zaten manager olan bir hesaba rol seçtirmiyoruz (mevcut rolü koruyoruz).
+	const showRoleSelector = isCreate && currentRoleName !== "manager"
 
 	useEffect(() => {
-		if (!isCreate || step !== "verify") {
+		if (!showRoleSelector || step !== "verify") {
 			return
 		}
 		setRolesLoading(true)
@@ -54,7 +57,7 @@ const SetPasswordView = ({
 			.then((data: AssignableRole[]) => setRoles(data))
 			.catch(() => setRoles([]))
 			.finally(() => setRolesLoading(false))
-	}, [isCreate, step])
+	}, [showRoleSelector, step])
 
 	const handleRequestCode = async (e: React.FormEvent) => {
 		e.preventDefault()
@@ -63,8 +66,9 @@ const SetPasswordView = ({
 			return
 		}
 		setValidationError(undefined)
-		const success = await onRequestCode(email)
-		if (success) {
+		const result = await onRequestCode(email)
+		if (result.success) {
+			setCurrentRoleName(result.currentRoleName)
 			setStep("verify")
 		}
 	}
@@ -83,12 +87,12 @@ const SetPasswordView = ({
 			setValidationError("Şifreler eşleşmiyor.")
 			return
 		}
-		if (isCreate && !role) {
+		if (showRoleSelector && !role) {
 			setValidationError("Lütfen bir rol seçin.")
 			return
 		}
 		setValidationError(undefined)
-		onSetPassword(email, code, password, isCreate ? role : undefined)
+		onSetPassword(email, code, password, showRoleSelector ? role : undefined)
 	}
 
 	return (
@@ -182,7 +186,7 @@ const SetPasswordView = ({
 								/>
 							</div>
 
-							{isCreate && (
+							{showRoleSelector && (
 								<div className="flex flex-col gap-1.5">
 									<Label>Rol</Label>
 									<Select

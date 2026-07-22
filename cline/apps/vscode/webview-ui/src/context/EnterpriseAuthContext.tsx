@@ -5,7 +5,7 @@ interface EnterpriseAuthContextType {
 	isLoading: boolean
 	error: string | undefined
 	login: (username: string, password: string) => Promise<void>
-	requestCode: (email: string) => Promise<boolean>
+	requestCode: (email: string) => Promise<{ success: boolean; currentRoleName?: string }>
 	setPassword: (email: string, code: string, password: string, role?: "frontend" | "backend") => Promise<boolean>
 	logout: () => void
 }
@@ -25,7 +25,7 @@ async function apiLogin(username: string, password: string): Promise<void> {
 	}
 }
 
-async function apiRequestCode(email: string): Promise<void> {
+async function apiRequestCode(email: string): Promise<{ role_name: string }> {
 	const response = await fetch("http://localhost:8000/auth/request-code", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -36,6 +36,8 @@ async function apiRequestCode(email: string): Promise<void> {
 		const data = await response.json()
 		throw new Error(data.detail || "Kod gönderilemedi.")
 	}
+
+	return response.json()
 }
 
 async function apiSetPassword(
@@ -75,16 +77,17 @@ export function EnterpriseAuthProvider({ children }: { children: ReactNode }) {
 		}
 	}, [])
 
-	// E-postaya 6 haneli doğrulama kodu gönderir. Başarılıysa true döner.
+	// E-postaya 6 haneli doğrulama kodu gönderir. Hesabın mevcut rolünü de döner
+	// (örn. zaten manager olan bir hesaba rol seçtirmemek için).
 	const requestCode = useCallback(async (email: string) => {
 		setIsLoading(true)
 		setError(undefined)
 		try {
-			await apiRequestCode(email)
-			return true
+			const data = await apiRequestCode(email)
+			return { success: true, currentRoleName: data.role_name }
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Kod gönderilemedi.")
-			return false
+			return { success: false }
 		} finally {
 			setIsLoading(false)
 		}

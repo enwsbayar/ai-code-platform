@@ -123,7 +123,14 @@ def request_code(request: RequestCodeRequest):
     cursor = conn.cursor()
 
     try:
-        cursor.execute("SELECT id FROM users WHERE email = %s", (request.email,))
+        cursor.execute(
+            """
+            SELECT u.id, r.name AS role_name
+            FROM users u JOIN roles r ON r.id = u.role_id
+            WHERE u.email = %s
+            """,
+            (request.email,)
+        )
         user = cursor.fetchone()
 
         if not user:
@@ -143,7 +150,7 @@ def request_code(request: RequestCodeRequest):
         except Exception:
             raise HTTPException(status_code=502, detail="Doğrulama kodu gönderilemedi. Lütfen tekrar deneyin.")
 
-        return {"message": "Doğrulama kodu e-postanıza gönderildi."}
+        return {"message": "Doğrulama kodu e-postanıza gönderildi.", "role_name": user["role_name"]}
 
     finally:
         cursor.close()
@@ -156,13 +163,21 @@ def set_password(request: SetPasswordRequest):
 
     try:
         cursor.execute(
-            "SELECT id FROM users WHERE email = %s",
+            """
+            SELECT u.id, r.name AS role_name
+            FROM users u JOIN roles r ON r.id = u.role_id
+            WHERE u.email = %s
+            """,
             (request.email,)
         )
         user = cursor.fetchone()
 
         if not user:
             raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+
+        if request.role is not None and user["role_name"] == "manager":
+            # Mevcut rolü zaten manager olan bir hesabın rolü bu uçtan asla değiştirilemez.
+            raise HTTPException(status_code=400, detail="Bu hesabın rolü değiştirilemez.")
 
         cursor.execute(
             """
