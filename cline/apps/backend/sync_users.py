@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 def sync_users():
-    with open("users.json", "r") as f:
+    with open("users.json", "r", encoding="utf-8") as f:
         users = json.load(f)
 
     conn = get_connection()

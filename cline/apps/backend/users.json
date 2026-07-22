@@ -24,6 +24,14 @@
     "role": "frontend"
   },
   {
+    "email": "user04@example.com",
+    "first_name": "Enes",
+    "last_name": "Bayar",
+    "title": "Frontend Developer",
+    "department": "Engineering",
+    "role": "frontend"
+  },
+  {
     "email": "sarah.johnson@company.com",
     "first_name": "Sarah",
     "last_name": "Johnson",

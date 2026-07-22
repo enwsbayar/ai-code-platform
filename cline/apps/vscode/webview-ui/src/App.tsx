@@ -1,7 +1,8 @@
 import type { Boolean, EmptyRequest } from "@shared/proto/cline/common"
-import { useCallback, useEffect } from "react"
+import { useCallback, useEffect, useState } from "react"
 import AccountView from "./components/account/AccountView"
 import LoginView from "./components/auth/LoginView"
+import SetPasswordView from "./components/auth/SetPasswordView"
 import ChatView from "./components/chat/ChatView"
 import HistoryView from "./components/history/HistoryView"
 import MarketplaceView from "./components/marketplace/MarketplaceView"
@@ -15,8 +16,6 @@ import { useEnterpriseAuth } from "./context/EnterpriseAuthContext"
 import { useExtensionState } from "./context/ExtensionStateContext"
 import { Providers } from "./Providers"
 import { UiServiceClient } from "./services/grpc-client"
-
-import SetPasswordView from "./components/auth/SetPasswordView"
 
 const AppContent = () => {
 	const {
@@ -45,7 +44,10 @@ const AppContent = () => {
 	} = useExtensionState()
 
 	const { clineUser, organizations, activeOrganization } = useClineAuth()
-	const { isAuthenticated, isPasswordSet, email, isLoading: isAuthLoading, error: authError, login, setPassword } = useEnterpriseAuth()
+	const { isAuthenticated, isLoading: isAuthLoading, error: authError, login, requestCode, setPassword } = useEnterpriseAuth()
+	const [authScreen, setAuthScreen] = useState<"login" | "set-password">("login")
+	const [setPasswordMode, setSetPasswordMode] = useState<"create" | "reset">("create")
+	const [prefillEmail, setPrefillEmail] = useState("")
 
 	const showUpdateAnnouncementModal = useCallback(() => {
 		setShowAnnouncement(true)
@@ -74,11 +76,36 @@ const AppContent = () => {
 	}, [clineUser?.uid, clineUser?.appBaseUrl])
 
 	if (!isAuthenticated) {
-		return <LoginView error={authError} isLoading={isAuthLoading} onLogin={login} />
-	}
-
-	if (!isPasswordSet) {
-		return <SetPasswordView email={email} error={authError} isLoading={isAuthLoading} onSetPassword={setPassword} />
+		if (authScreen === "set-password") {
+			return (
+				<SetPasswordView
+					error={authError}
+					isLoading={isAuthLoading}
+					mode={setPasswordMode}
+					onBack={() => setAuthScreen("login")}
+					onRequestCode={requestCode}
+					onSetPassword={async (email, code, password, role) => {
+						const success = await setPassword(email, code, password, role)
+						if (success) {
+							setAuthScreen("login")
+						}
+					}}
+					prefillEmail={prefillEmail}
+				/>
+			)
+		}
+		return (
+			<LoginView
+				error={authError}
+				isLoading={isAuthLoading}
+				onGoToSetPassword={(prefill, mode) => {
+					setPrefillEmail(prefill)
+					setSetPasswordMode(mode)
+					setAuthScreen("set-password")
+				}}
+				onLogin={login}
+			/>
+		)
 	}
 
 	if (!didHydrateState) {
