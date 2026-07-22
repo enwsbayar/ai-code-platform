@@ -1,0 +1,371 @@
+import { BellIcon, CheckIcon, FolderIcon, LoaderCircleIcon, LogOutIcon, PlusIcon, XIcon } from "lucide-react"
+import { useEffect, useState } from "react"
+import { useAuth } from "../context/AuthContext"
+import { api, type PendingPermissionRequest, type Project } from "../lib/api"
+
+type Duration = "1_day" | "1_week" | "1_month" | "custom"
+
+const DURATION_LABELS: Record<Duration, string> = {
+	"1_day": "1 gün",
+	"1_week": "1 hafta",
+	"1_month": "1 ay",
+	custom: "Özel tarih seç",
+}
+
+function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: (p: Project) => void }) {
+	const { user } = useAuth()
+	const [name, setName] = useState("")
+	const [isSubmitting, setIsSubmitting] = useState(false)
+	const [error, setError] = useState<string | undefined>(undefined)
+
+	const handleSubmit = async (e: React.FormEvent) => {
+		e.preventDefault()
+		if (!name.trim() || !user) {
+			return
+		}
+		setIsSubmitting(true)
+		setError(undefined)
+		try {
+			const project = await api.createProject(name.trim(), user.token)
+			onCreated(project)
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Proje oluşturulamadı.")
+		} finally {
+			setIsSubmitting(false)
+		}
+	}
+
+	return (
+		<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+			<div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+				<h2 className="text-base font-semibold text-slate-900 mb-4">Yeni Proje Oluştur</h2>
+				<form className="flex flex-col gap-4" onSubmit={handleSubmit}>
+					<div className="flex flex-col gap-1.5">
+						<label className="text-sm font-medium text-slate-700" htmlFor="project-name">
+							Proje adı
+						</label>
+						<input
+							autoFocus
+							className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+							id="project-name"
+							onChange={(e) => setName(e.target.value)}
+							placeholder="ör. ERP Projesi"
+							type="text"
+							value={name}
+						/>
+						<p className="text-xs text-slate-400">FRONTEND/ ve BACKEND/ klasörleri otomatik oluşturulacak.</p>
+					</div>
+
+					{error && <p className="text-sm text-red-600">{error}</p>}
+
+					<div className="flex justify-end gap-2 mt-1">
+						<button
+							className="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100"
+							onClick={onClose}
+							type="button">
+							İptal
+						</button>
+						<button
+							className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+							disabled={isSubmitting || !name.trim()}
+							type="submit">
+							{isSubmitting ? "Oluşturuluyor..." : "Oluştur"}
+						</button>
+					</div>
+				</form>
+			</div>
+		</div>
+	)
+}
+
+function ApproveModal({
+	request,
+	onClose,
+	onApproved,
+}: {
+	request: PendingPermissionRequest
+	onClose: () => void
+	onApproved: () => void
+}) {
+	const { user } = useAuth()
+	const [duration, setDuration] = useState<Duration>("1_week")
+	const [customDate, setCustomDate] = useState("")
+	const [isSubmitting, setIsSubmitting] = useState(false)
+	const [error, setError] = useState<string | undefined>(undefined)
+
+	const handleApprove = async () => {
+		if (!user) {
+			return
+		}
+		if (duration === "custom" && !customDate) {
+			setError("Lütfen bir tarih seçin.")
+			return
+		}
+		setIsSubmitting(true)
+		setError(undefined)
+		try {
+			await api.approveRequest(request.id, duration, duration === "custom" ? customDate : undefined, user.token)
+			onApproved()
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "İşlem başarısız oldu.")
+		} finally {
+			setIsSubmitting(false)
+		}
+	}
+
+	return (
+		<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+			<div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+				<h2 className="text-base font-semibold text-slate-900 mb-1">Erişim İzni Ver</h2>
+				<p className="text-sm text-slate-500 mb-4">
+					<span className="font-medium text-slate-700">
+						{request.first_name} {request.last_name}
+					</span>{" "}
+					— <span className="font-mono text-xs">{request.file_path}</span>
+				</p>
+
+				<div className="flex flex-col gap-2 mb-4">
+					<span className="text-sm font-medium text-slate-700">Süre</span>
+					{(Object.keys(DURATION_LABELS) as Duration[]).map((key) => (
+						<label className="flex items-center gap-2 text-sm text-slate-700" key={key}>
+							<input
+								checked={duration === key}
+								className="accent-indigo-600"
+								name="duration"
+								onChange={() => setDuration(key)}
+								type="radio"
+								value={key}
+							/>
+							{DURATION_LABELS[key]}
+						</label>
+					))}
+					{duration === "custom" && (
+						<input
+							className="mt-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+							onChange={(e) => setCustomDate(e.target.value)}
+							type="date"
+							value={customDate}
+						/>
+					)}
+				</div>
+
+				{error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+
+				<div className="flex justify-end gap-2">
+					<button className="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100" onClick={onClose} type="button">
+						İptal
+					</button>
+					<button
+						className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+						disabled={isSubmitting}
+						onClick={handleApprove}
+						type="button">
+						{isSubmitting ? "Onaylanıyor..." : "Onayla"}
+					</button>
+				</div>
+			</div>
+		</div>
+	)
+}
+
+function NotificationPanel({
+	requests,
+	onApprove,
+	onReject,
+	onClose,
+}: {
+	requests: PendingPermissionRequest[]
+	onApprove: (r: PendingPermissionRequest) => void
+	onReject: (r: PendingPermissionRequest) => void
+	onClose: () => void
+}) {
+	return (
+		<div className="absolute right-0 top-12 z-40 w-80 rounded-xl border border-slate-200 bg-white shadow-lg">
+			<div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+				<h3 className="text-sm font-semibold text-slate-900">Bildirimler</h3>
+				<button className="text-slate-400 hover:text-slate-600" onClick={onClose} type="button">
+					<XIcon className="size-4" />
+				</button>
+			</div>
+
+			<div className="max-h-96 overflow-auto">
+				<div className="px-4 pt-3 pb-1 text-xs font-medium uppercase tracking-wide text-slate-400">
+					Erişim Talepleri
+				</div>
+				{requests.length === 0 ? (
+					<p className="px-4 pb-4 text-sm text-slate-400">Bekleyen talep yok.</p>
+				) : (
+					requests.map((r) => (
+						<div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-slate-50 last:border-0" key={r.id}>
+							<div className="min-w-0">
+								<p className="text-sm font-medium text-slate-800 truncate">
+									{r.first_name} {r.last_name}
+								</p>
+								<p className="text-xs font-mono text-slate-500 truncate">{r.file_path}</p>
+								{r.note && <p className="text-xs text-slate-400 italic truncate">"{r.note}"</p>}
+							</div>
+							<div className="flex gap-1 shrink-0">
+								<button
+									className="flex size-7 items-center justify-center rounded-full bg-emerald-50 text-emerald-600 hover:bg-emerald-100"
+									onClick={() => onApprove(r)}
+									type="button">
+									<CheckIcon className="size-4" />
+								</button>
+								<button
+									className="flex size-7 items-center justify-center rounded-full bg-red-50 text-red-600 hover:bg-red-100"
+									onClick={() => onReject(r)}
+									type="button">
+									<XIcon className="size-4" />
+								</button>
+							</div>
+						</div>
+					))
+				)}
+			</div>
+		</div>
+	)
+}
+
+export function ManagerDashboard() {
+	const { user, logout } = useAuth()
+	const [projects, setProjects] = useState<Project[]>([])
+	const [pendingRequests, setPendingRequests] = useState<PendingPermissionRequest[]>([])
+	const [isLoading, setIsLoading] = useState(true)
+	const [showNewProject, setShowNewProject] = useState(false)
+	const [showNotifications, setShowNotifications] = useState(false)
+	const [approvingRequest, setApprovingRequest] = useState<PendingPermissionRequest | null>(null)
+
+	const loadData = async () => {
+		if (!user) {
+			return
+		}
+		const [projectList, requestList] = await Promise.all([
+			api.listProjects(user.token),
+			api.pendingRequests(user.token),
+		])
+		setProjects(projectList)
+		setPendingRequests(requestList)
+	}
+
+	useEffect(() => {
+		setIsLoading(true)
+		loadData().finally(() => setIsLoading(false))
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [user])
+
+	const handleReject = async (r: PendingPermissionRequest) => {
+		if (!user) {
+			return
+		}
+		await api.rejectRequest(r.id, user.token)
+		loadData()
+	}
+
+	return (
+		<div className="min-h-screen bg-slate-100">
+			<header className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-4">
+				<div>
+					<h1 className="text-base font-semibold text-slate-900">Kurumsal AI Kod Platformu</h1>
+					<p className="text-xs text-slate-500">
+						{user?.firstName} {user?.lastName} · Manager
+					</p>
+				</div>
+				<div className="flex items-center gap-3">
+					<div className="relative">
+						<button
+							className="relative flex size-9 items-center justify-center rounded-full hover:bg-slate-100"
+							onClick={() => setShowNotifications((s) => !s)}
+							type="button">
+							<BellIcon className="size-5 text-slate-600" />
+							{pendingRequests.length > 0 && (
+								<span className="absolute -right-0.5 -top-0.5 flex size-4 items-center justify-center rounded-full bg-red-500 text-[10px] font-medium text-white">
+									{pendingRequests.length}
+								</span>
+							)}
+						</button>
+						{showNotifications && (
+							<NotificationPanel
+								onApprove={(r) => {
+									setApprovingRequest(r)
+									setShowNotifications(false)
+								}}
+								onClose={() => setShowNotifications(false)}
+								onReject={handleReject}
+								requests={pendingRequests}
+							/>
+						)}
+					</div>
+					<button
+						className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100"
+						onClick={logout}
+						type="button">
+						<LogOutIcon className="size-4" />
+						Çıkış
+					</button>
+				</div>
+			</header>
+
+			<main className="mx-auto max-w-3xl px-6 py-8">
+				<div className="flex items-center justify-between mb-4">
+					<h2 className="text-sm font-semibold text-slate-700">Projeler</h2>
+					<button
+						className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+						onClick={() => setShowNewProject(true)}
+						type="button">
+						<PlusIcon className="size-4" />
+						Yeni Proje Oluştur
+					</button>
+				</div>
+
+				{isLoading ? (
+					<div className="flex justify-center py-12">
+						<LoaderCircleIcon className="size-5 animate-spin text-slate-400" />
+					</div>
+				) : projects.length === 0 ? (
+					<p className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-sm text-slate-400">
+						Henüz proje yok. "Yeni Proje Oluştur" ile başlayın.
+					</p>
+				) : (
+					<div className="flex flex-col gap-2">
+						{projects.map((p) => (
+							<div
+								className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 hover:border-indigo-300 transition-colors"
+								key={p.id}>
+								<div className="flex items-center gap-3">
+									<FolderIcon className="size-5 text-indigo-500" />
+									<div>
+										<p className="text-sm font-medium text-slate-800">{p.name}</p>
+										<p className="text-xs text-slate-400">
+											{p.folders.map((f) => f.folder_name).join(" · ")}
+										</p>
+									</div>
+								</div>
+							</div>
+						))}
+					</div>
+				)}
+			</main>
+
+			{showNewProject && (
+				<NewProjectModal
+					onClose={() => setShowNewProject(false)}
+					onCreated={(p) => {
+						setProjects((prev) => [p, ...prev])
+						setShowNewProject(false)
+					}}
+				/>
+			)}
+
+			{approvingRequest && (
+				<ApproveModal
+					onApproved={() => {
+						setApprovingRequest(null)
+						loadData()
+					}}
+					onClose={() => setApprovingRequest(null)}
+					request={approvingRequest}
+				/>
+			)}
+		</div>
+	)
+}

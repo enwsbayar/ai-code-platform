@@ -31,6 +31,9 @@ services:
       # .env dosyasındaki DATABASE_URL yerel geliştirme (localhost) içindir;
       # container'ın Docker ağı üzerinden postgres'e ulaşması için burada eziyoruz.
       DATABASE_URL: postgresql://cline_user:cline_password@postgres:5432/cline_db
+      WORKSPACE_ROOT: /workspace
+    volumes:
+      - ./workspace:/workspace
     depends_on:
       postgres:
         condition: service_healthy
