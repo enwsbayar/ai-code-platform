@@ -65,5 +65,6 @@ CREATE TABLE permission_requests (
   status           VARCHAR(20) NOT NULL DEFAULT 'pending',
   reviewed_by      INTEGER REFERENCES users(id),
   reviewed_at      TIMESTAMP,
+  expires_at       TIMESTAMP,
   created_at       TIMESTAMP NOT NULL DEFAULT NOW()
 );
