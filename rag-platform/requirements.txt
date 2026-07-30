@@ -6,5 +6,9 @@ tree-sitter-language-pack>=0.2
 pdfplumber>=0.11
 python-docx>=1.1
 pyyaml>=6.0
-mcp>=1.2
+# mcp>=1.2 gevsek pini 2.0.0'a cozuluyordu - o surumde mcp.server.fastmcp.FastMCP
+# (server.py'nin yazildigi API) kaldirilmis/yeniden adlandirilmis. Canli MCP
+# server testinde ModuleNotFoundError ile yakalandi. server.py yeniden yazilana
+# kadar son 1.x surumune sabitlendi.
+mcp==1.29.0
 psycopg2-binary==2.9.12
