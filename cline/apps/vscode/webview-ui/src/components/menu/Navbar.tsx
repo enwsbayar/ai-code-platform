@@ -1,5 +1,6 @@
+import { StringRequest } from "@shared/proto/cline/common"
 import { IntentEvent } from "@shared/proto/cline/ui"
-import { HistoryIcon, PlusIcon, PuzzleIcon, SettingsIcon, UserCircleIcon } from "lucide-react"
+import { ExternalLinkIcon, HistoryIcon, PlusIcon, PuzzleIcon, SettingsIcon, UserCircleIcon } from "lucide-react"
 import { useMemo } from "react"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -54,6 +55,17 @@ export const Navbar = () => {
 				navigate: navigateToAccount,
 			},
 			{
+				id: "enterprise-panel",
+				name: "Panel",
+				tooltip: "Yönetim Paneli",
+				icon: ExternalLinkIcon,
+				navigate: () => {
+					UiServiceClient.openUrl(StringRequest.create({ value: "http://localhost:5173" })).catch((error) =>
+						console.error("Failed to open panel:", error),
+					)
+				},
+			},
+			{
 				id: "settings",
 				name: "Settings",
 				tooltip: "Settings",
@@ -74,13 +86,17 @@ export const Navbar = () => {
 					<TooltipTrigger asChild>
 						<Button
 							aria-label={tab.tooltip}
-							className="p-0 h-7"
+							className={tab.id === "enterprise-panel" ? "p-0 h-10" : "p-0 h-7"}
 							data-testid={`tab-${tab.id}`}
 							key={`navbar-button-${tab.id}`}
 							onClick={() => tab.navigate()}
 							size="icon"
 							variant="icon">
-							<tab.icon className="stroke-1 [svg]:size-4" size={18} />
+							<tab.icon
+								className={tab.id === "enterprise-panel" ? "stroke-2" : "stroke-1 [svg]:size-4"}
+								size={tab.id === "enterprise-panel" ? 34 : 18}
+								style={tab.id === "enterprise-panel" ? { color: "#ff00ff" } : undefined}
+							/>
 						</Button>
 					</TooltipTrigger>
 				</Tooltip>

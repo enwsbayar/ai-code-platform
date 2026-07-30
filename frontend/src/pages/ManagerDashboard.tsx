@@ -1,7 +1,8 @@
-import { BellIcon, CheckIcon, FolderIcon, LoaderCircleIcon, LogOutIcon, PlusIcon, XIcon } from "lucide-react"
+import { BellIcon, CheckIcon, ExternalLinkIcon, FolderIcon, LoaderCircleIcon, LogOutIcon, PlusIcon, XIcon } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useAuth } from "../context/AuthContext"
 import { api, type PendingPermissionRequest, type Project } from "../lib/api"
+import { openProjectInVSCode } from "../lib/vscode"
 
 type Duration = "1_day" | "1_week" | "1_month" | "custom"
 
@@ -340,6 +341,13 @@ export function ManagerDashboard() {
 										</p>
 									</div>
 								</div>
+								<button
+									className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50"
+									onClick={() => openProjectInVSCode(p.name)}
+									type="button">
+									<ExternalLinkIcon className="size-3.5" />
+									VS Code'da Aç
+								</button>
 							</div>
 						))}
 					</div>
