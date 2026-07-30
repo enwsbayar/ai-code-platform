@@ -1,0 +1,67 @@
+"""Retriever: sorguyu embed edip Qdrant'ta (kod + dokuman collection) arar."""
+
+from qdrant_client.http import models as qmodels
+
+from config import CODE_COLLECTION, DOC_COLLECTION, TOP_K
+from embeddings.ollama_embedder import embed_for_source_type
+from vectorstore.qdrant_store import search
+
+
+def _build_filter(source_types: list[str] | None) -> qmodels.Filter | None:
+    if not source_types:
+        return None
+    return qmodels.Filter(
+        must=[qmodels.FieldCondition(key="source_type", match=qmodels.MatchAny(any=source_types))]
+    )
+
+
+_CODE_KEYWORDS = [
+    "kod", "code", "fonksiyon", "function", "sinif", "sınıf", "class",
+    "python", "golang", " go ", "go dili", "go programi", "go kodu",
+    "logger", "logging", "import", "paket", "package", "metod", "method",
+    "degisken", "değişken", ".py", ".go",
+]
+
+
+def _looks_code_related(query: str) -> bool:
+    lowered = f" {query.lower()} "
+    return any(kw in lowered for kw in _CODE_KEYWORDS)
+
+
+def retrieve(
+    query: str,
+    top_k: int = TOP_K,
+    source_types: list[str] | None = None,
+    include_code: bool | None = None,
+    include_docs: bool = True,
+) -> list[dict]:
+    """Sorguyu embed edip Qdrant'ta arar.
+
+    Kod ve dokuman chunk'lari farkli embedding modelleriyle (all-minilm vs
+    nomic-embed-text) uretildigi icin cosine skorlari birbirine gore
+    kalibre degil - ikisini tek bir havuzda toplayip ham skora gore
+    siralamak yanlis sonuc verir (bir modelin skorlari sistematik olarak
+    digerinden yuksek/dusuk cikabilir, alakasiz bir kaynak turu digerini
+    haksiz yere eleyebilir). Bunun yerine her collection'dan ayri ayri
+    top_k alinip birlestirilir; her biri kendi embedding uzayi icinde
+    dogru siralanmis olur.
+
+    include_code=None (varsayilan) oldugunda, sorgu metninde kod/programlama
+    ile ilgili bir ipucu yoksa kod koleksiyonu hic sorgulanmaz - kucuk bir
+    kod koleksiyonu (az sayida dosya) kodla alakasiz her sorguda tum
+    chunk'larini dondurup context'i gereksiz yere doldurabiliyor.
+    """
+    if include_code is None:
+        include_code = _looks_code_related(query)
+
+    query_filter = _build_filter(source_types)
+    hits = []
+
+    if include_code:
+        code_vector = embed_for_source_type(query, is_code=True)
+        hits.extend(search(CODE_COLLECTION, code_vector, top_k, query_filter))
+    if include_docs:
+        doc_vector = embed_for_source_type(query, is_code=False)
+        hits.extend(search(DOC_COLLECTION, doc_vector, top_k, query_filter))
+
+    return [{"text": h.payload.get("text", ""), "score": h.score, "metadata": h.payload} for h in hits]
