@@ -29,7 +29,13 @@ retriever + generation, ve bir MCP server iceriyor.
   - config (json/yaml): kucukse tek chunk, buyukse top-level key'e gore
   - metin/markdown: recursive splitting (+ markdown ise header-based)
   - pdf/docx: pdfplumber / python-docx ile metin cikarma, sonra recursive splitting
-- **Audit**: her sorgu `audit/audit.db` (SQLite) icine loglanir.
+- **Audit**: her sorgu merkezi Postgres `ai_audit_log` tablosuna (`ai-code-platform`
+  backend'iyle ayni DB) `user_id`/`project_id` ile loglanir - `DATABASE_URL`.
+- **Kimlik / proje izolasyonu**: MCP server baslarken `identity.get_identity()`
+  bir kez cagrilir; OS kullanicisini (`os_username`) backend'deki `users` kaydina,
+  oradan da `RAG_PROJECT` env degiskeniyle secilen projeye baglar. Butun retrieval
+  cagrilari o projenin `workspace_path`'i (+ varsa `CORPORATE_DOCS_ROOT`) ile
+  filtrelenir - `index_roots` retriever'da zorunludur, filtresiz sorgu yapilamaz.
 - **Dokuman kategorileri** (`source_type`): dosya yolundaki dizin adina gore otomatik
   atanir - `coding_standard`, `adr`, `security_rule`, `api_standard`, `naming_rule`,
   bunlarin disinda kalanlar `project_document`. Kod dosyalari her zaman `codebase`.
@@ -99,18 +105,40 @@ python scripts/query_test.py "Sifre saklama kurali nedir?" --source-types securi
 python mcp_server/server.py
 ```
 
-Cline MCP ayarlarina (orn. `cline_mcp_settings.json`) eklenecek ornek:
+`identity.get_identity()` `RAG_PROJECT` (proje adi, `projects.name` ile
+eslesmeli) ve OS kullanicisi uzerinden calistigi icin, MCP config'inde
+`RAG_PROJECT`'in her gelistirici/proje icin **ayarlanmasi zorunludur** -
+yoksa server hic baslamaz (`IdentityError`).
+
+Bu, her gelistiricinin **kendi yerel dosyasidir** (`~/.cline/mcp.json` veya
+`cline_mcp_settings.json`) - repoya commit edilmez. Ornek:
 
 ```json
 {
   "mcpServers": {
     "rag-platform": {
-      "command": "C:\\Users\\ASUS\\Desktop\\rag-platform\\.venv\\Scripts\\python.exe",
-      "args": ["C:\\Users\\ASUS\\Desktop\\rag-platform\\mcp_server\\server.py"]
+      "command": "C:\\...\\ai-code-platform\\rag-platform\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\...\\ai-code-platform\\rag-platform\\mcp_server\\server.py"],
+      "env": {
+        "PYTHONUNBUFFERED": "1",
+        "RAG_PROJECT": "ERP",
+        "DATABASE_URL": "postgresql://cline_user:cline_password@localhost:5432/cline_db"
+      }
     }
   }
 }
 ```
+
+**`PYTHONUNBUFFERED=1` kritik**: Windows'ta Python stdout buffer'li acilir;
+bu olmadan MCP `initialize` handshake'i sessizce basarisiz olur ve server,
+kullaniciya hicbir hata gostermeden client tarafindan atlanir (Faz 0
+doğrulamasinda bulundu). `command`/`args` mutlak yol olmali.
+
+**Tool adi cakismasi**: Cline'in kendi yerlesik `search_codebase` adinda bir
+arac olabilir - iki tool ayni isimde ise hangisinin cagrildigi client'a
+bagli; belirsizlik varsa bu MCP server'daki tool'u farkli bir adla (orn.
+`rag_search_codebase`) sunmak gerekebilir (Faz 1'de degistirilmedi, bilinen
+acik nokta).
 
 Sunulan tool'lar: `search_codebase`, `search_coding_standards`,
 `search_security_rules`, `search_adr`, `search_api_standards`,
@@ -120,8 +148,10 @@ Cline'in kendi LLM'i uretir - ajan degisse bile RAG katmani ayni kalir.
 
 ## Acik noktalar (brief'ten, henuz karara baglanmadi)
 
-- **RBAC**: kimin hangi `source_type`'a erisebilecegi tasarlanmadi. `audit/logger.py`
-  bu ihtiyaca hazir (user/role alani eklenip retriever filtresiyle birlestirilebilir).
+- **source_type bazli RBAC**: proje/workspace izolasyonu Faz 1'de eklendi
+  (`identity.py`, `index_roots`), ama kimin hangi `source_type`'a (orn.
+  `security_rule`) erisebilecegi ayrica tasarlanmadi - su an bir projenin
+  uyesi olan herkes o projenin tum source_type'larini gorebiliyor.
 - **Wiki/Confluence loader**: API entegrasyonu eklenmedi; ihtiyac netlesince
   `ingestion/parsers/` altina yeni bir loader eklenebilir (mimari buna uygun).
 - **OCR**: taranmis (image) PDF'ler icin OCR yapilmiyor (`pdf_parser.py`'da not var).
