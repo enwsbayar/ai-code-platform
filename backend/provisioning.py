@@ -1,6 +1,7 @@
-"""Workspace provizyonu: bir proje+kullanici icin .clinerules/hooks/ ve .clinerules/*.md
-uretir (bkz. faz2.md 2.3). Faz 3'un GET /projects/{id}/launch'i henuz yok - bu modul
-bagimsiz, CLI'dan da cagrilabilir bir fonksiyon olarak yazildi; Faz 3 onu HTTP'ye baglar.
+"""Workspace provizyonu: bir proje+kullanici icin .clinerules/hooks/, .clinerules/*.md
+ve (varsa git repo'su) post-commit indeksleme hook'u uretir (bkz. faz2.md 2.3,
+faz3.md 3.2). CLI'dan da cagrilabilir bir fonksiyon olarak yazildi; backend/main.py'deki
+GET /projects/{id}/launch bunu HTTP'ye baglar.
 """
 
 import os
@@ -15,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK_SCRIPTS_DIR = REPO_ROOT / "hook-scripts"
 RAG_PYTHON = REPO_ROOT / "rag-platform" / ".venv" / "Scripts" / "python.exe"
 RAG_HOOK_QUERY_SCRIPT = REPO_ROOT / "rag-platform" / "scripts" / "hook_query.py"
+RAG_INDEX_SCRIPT = REPO_ROOT / "rag-platform" / "scripts" / "index_codebase.py"
 
 BACKEND_URL = os.getenv("PROVISION_BACKEND_URL", "http://localhost:8000")
 # Hook script'leri kalici bir Cline oturumu boyunca calisir; normal login token'indan
@@ -45,6 +47,34 @@ def _scope_md(role_name: str, patterns: list[dict]) -> str:
         access = "okuma+yazma" if p["can_write"] else "yalnizca okuma"
         lines.append(f"- `{p['folder_path']}` — {access}")
     return "\n".join(lines) + "\n"
+
+
+def _write_post_commit_hook(workspace_path: Path) -> None:
+    """workspace_path bir git repo'suysa (.git/ var), her commit sonrasi RAG'i o
+    proje kokuyle yeniden indeksleyen bir post-commit hook'u yazar (faz3.md 3.2 -
+    "asil" tetikleyici; gecelik cron emniyet agi ayrica calisir, bkz. scripts/reindex_all.py).
+
+    Git hook'lari (Cline'in kendi hook-factory.ts'inden farkli olarak) her platformda
+    tek bir POSIX-sh sozlesmesiyle calisir - Git for Windows kendi sh'ini getiriyor,
+    ayri bir .ps1 varyantina gerek yok.
+    """
+    git_dir = workspace_path / ".git"
+    if not git_dir.is_dir():
+        return
+
+    hooks_dir = git_dir / "hooks"
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook_path = hooks_dir / "post-commit"
+
+    content = (
+        "#!/bin/sh\n"
+        "# Otomatik uretildi - bkz. ai-code-platform/backend/provisioning.py\n"
+        f'REPO_ROOT="$(git rev-parse --show-toplevel)"\n'
+        f'"{RAG_PYTHON}" "{RAG_INDEX_SCRIPT}" "$REPO_ROOT" '
+        f'>> "$REPO_ROOT/.clinerules/reindex.log" 2>&1 &\n'
+    )
+    hook_path.write_text(content, encoding="utf-8", newline="\n")
+    hook_path.chmod(hook_path.stat().st_mode | 0o111)
 
 
 def provision_workspace(project_id: int, user_id: int) -> Path:
@@ -115,6 +145,8 @@ def provision_workspace(project_id: int, user_id: int) -> Path:
     (rules_dir / "00-stack.md").write_text(STACK_MD_TEMPLATE, encoding="utf-8")
     (rules_dir / "01-tools.md").write_text(TOOLS_MD_TEMPLATE, encoding="utf-8")
     (rules_dir / "02-scope.md").write_text(_scope_md(user["role_name"], patterns), encoding="utf-8")
+
+    _write_post_commit_hook(workspace_path)
 
     return workspace_path
 

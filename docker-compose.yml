@@ -32,6 +32,14 @@ services:
       # container'ın Docker ağı üzerinden postgres'e ulaşması için burada eziyoruz.
       DATABASE_URL: postgresql://cline_user:cline_password@postgres:5432/cline_db
       WORKSPACE_ROOT: /workspace
+      # Host'taki gerçek mutlak yol (bu compose dosyasının bulunduğu dizine göre
+      # ./workspace) — DB'ye workspace_path olarak yazılır, RAG bare-host süreci ve
+      # Remote-SSH launch URI'si bunu kullanır (bkz. faz3.md "HOST_WORKSPACE_ROOT
+      # ayrımı"). Docker Compose bu dosyayla aynı dizindeki .env'den okur; oraya
+      # HOST_WORKSPACE_ROOT=/gerçek/host/yolu/workspace eklenmeli, aksi halde boş kalır
+      # ve backend WORKSPACE_ROOT'a düşer (yalnızca container'sız/dev kurulumda doğru).
+      HOST_WORKSPACE_ROOT: ${HOST_WORKSPACE_ROOT:-}
+      SSH_HOST: ${SSH_HOST:-}
     volumes:
       - ./workspace:/workspace
     depends_on:

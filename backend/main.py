@@ -12,7 +12,15 @@ from email_service import generate_code, send_verification_code
 
 SELF_ASSIGNABLE_ROLES = {"frontend", "backend"}
 CODE_EXPIRY_MINUTES = 10
+# Container-ici yol (bu surecin kendi os.makedirs() cagrilari icin - backend genelde
+# docker-compose icinde calisiyor, WORKSPACE_ROOT orada "/workspace" olarak eziliyor).
 WORKSPACE_ROOT = os.getenv("WORKSPACE_ROOT", "./workspace")
+# Host-native yol (DB'ye workspace_path olarak yazilan - RAG bare-host sureci ve
+# Remote-SSH URI'si bunu kullanir; docker-compose'un ./workspace:/workspace mount'u
+# sayesinde WORKSPACE_ROOT ile fiziksel olarak ayni dizin, farkli string temsili).
+# Ayarlanmamissa WORKSPACE_ROOT'a duser (container'siz/dev kurulumunda ikisi zaten ayni).
+HOST_WORKSPACE_ROOT = os.getenv("HOST_WORKSPACE_ROOT", WORKSPACE_ROOT)
+SSH_HOST = os.getenv("SSH_HOST")
 DURATION_DAYS = {"1_day": 1, "1_week": 7, "1_month": 30}
 
 app = FastAPI()
@@ -305,9 +313,13 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
     cursor = conn.cursor()
 
     try:
-        # ingestion/pipeline.py'deki index_root ile birebir eşleşmesi gereken,
-        # mutlak/resolve edilmiş yol — aksi halde RAG filtresi sessizce boş sonuç döner.
-        workspace_path = str(Path(WORKSPACE_ROOT, request.name).resolve())
+        # container_path: bu surecin kendi dosya sistemi gorunumunde (mkdir icin).
+        # workspace_path (DB'ye yazilan, host-native): ingestion/pipeline.py'deki
+        # index_root, RAG bare-host sureci ve Remote-SSH URI'siyle birebir eslesmesi
+        # gereken yol - aksi halde RAG filtresi sessizce bos sonuc doner (Faz 1) ya da
+        # launch URI'si yanlis yola baglanir (Faz 3).
+        container_path = Path(WORKSPACE_ROOT, request.name).resolve()
+        workspace_path = str(Path(HOST_WORKSPACE_ROOT, request.name).resolve())
 
         cursor.execute(
             "INSERT INTO projects (name, created_by, workspace_path) VALUES (%s, %s, %s) RETURNING id, name, created_by, created_at, workspace_path",
@@ -345,10 +357,11 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
 
         conn.commit()
 
-        # Fiziksel klasörleri de oluştur (best-effort; DB kaydı asıl kaynak)
+        # Fiziksel klasörleri de oluştur (best-effort; DB kaydı asıl kaynak).
+        # container_path kullanılır — bu sürecin kendi dosya sistemi görünümü.
         try:
-            os.makedirs(os.path.join(workspace_path, "FRONTEND"), exist_ok=True)
-            os.makedirs(os.path.join(workspace_path, "BACKEND"), exist_ok=True)
+            os.makedirs(os.path.join(container_path, "FRONTEND"), exist_ok=True)
+            os.makedirs(os.path.join(container_path, "BACKEND"), exist_ok=True)
         except OSError:
             pass
 
@@ -511,6 +524,65 @@ def add_project_member(project_id: int, request: AddProjectMemberRequest, user: 
     finally:
         cursor.close()
         conn.close()
+
+@app.get("/projects/{project_id}/launch")
+def launch_project(project_id: int, user: dict = Depends(get_current_user)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("SELECT name FROM roles WHERE id = %s", (user["role_id"],))
+        role = cursor.fetchone()
+        is_manager = bool(role) and role["name"] == "manager"
+
+        cursor.execute("SELECT id, name, workspace_path FROM projects WHERE id = %s", (project_id,))
+        project = cursor.fetchone()
+        if not project:
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+        if not project["workspace_path"]:
+            raise HTTPException(status_code=409, detail="Bu proje için workspace_path ayarlanmamış.")
+
+        if not is_manager:
+            cursor.execute(
+                "SELECT 1 FROM project_members WHERE project_id = %s AND user_id = %s",
+                (project_id, int(user["sub"]))
+            )
+            if not cursor.fetchone():
+                raise HTTPException(status_code=403, detail="Bu projenin üyesi değilsiniz.")
+
+        cursor.execute("SELECT os_username FROM users WHERE id = %s", (int(user["sub"]),))
+        os_username = cursor.fetchone()["os_username"]
+        if not os_username:
+            raise HTTPException(
+                status_code=409,
+                detail="SSH erişiminiz henüz kurulmadı. Yöneticinize bildirin."
+            )
+
+        if not SSH_HOST:
+            raise HTTPException(
+                status_code=500,
+                detail="Sunucu SSH_HOST yapılandırılmamış (backend .env / docker-compose)."
+            )
+
+    finally:
+        cursor.close()
+        conn.close()
+
+    from provisioning import provision_workspace
+    try:
+        provision_workspace(project_id, int(user["sub"]))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Workspace provizyonu başarısız: {exc}")
+
+    ssh_target = f"{os_username}@{SSH_HOST}"
+    vscode_uri = f"vscode://vscode-remote/ssh-remote+{ssh_target}{project['workspace_path']}"
+
+    return {
+        "vscode_uri": vscode_uri,
+        "ssh_host": SSH_HOST,
+        "ssh_user": os_username,
+        "remote_path": project["workspace_path"],
+    }
 
 @app.get("/audit")
 def get_audit_log(
