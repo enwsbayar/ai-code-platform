@@ -27,6 +27,8 @@ def sync_users():
             cursor.execute("SELECT id FROM users WHERE email = %s", (user["email"],))
             existing = cursor.fetchone()
 
+            os_username = user.get("os_username")
+
             if existing:
                 # Güncelle
                 cursor.execute("""
@@ -35,7 +37,8 @@ def sync_users():
                         last_name = %s,
                         title = %s,
                         department = %s,
-                        role_id = %s
+                        role_id = %s,
+                        os_username = %s
                     WHERE email = %s
                 """, (
                     user["first_name"],
@@ -43,14 +46,15 @@ def sync_users():
                     user["title"],
                     user["department"],
                     role["id"],
+                    os_username,
                     user["email"]
                 ))
                 print(f"Güncellendi: {user['email']}")
             else:
                 # Yeni ekle
                 cursor.execute("""
-                    INSERT INTO users (email, password_hash, first_name, last_name, title, department, role_id, is_password_set)
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, false)
+                    INSERT INTO users (email, password_hash, first_name, last_name, title, department, role_id, is_password_set, os_username)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, false, %s)
                 """, (
                     user["email"],
                     "",
@@ -58,7 +62,8 @@ def sync_users():
                     user["last_name"],
                     user["title"],
                     user["department"],
-                    role["id"]
+                    role["id"],
+                    os_username
                 ))
                 print(f"Eklendi: {user['email']}")
 

@@ -1,5 +1,7 @@
 import os
+import json
 from datetime import datetime, timedelta
+from pathlib import Path
 from fastapi import FastAPI, HTTPException, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -47,6 +49,26 @@ class CreatePermissionRequest(BaseModel):
 class ApprovePermissionRequest(BaseModel):
     duration: str  # "1_day" | "1_week" | "1_month" | "custom"
     custom_date: Optional[str] = None  # ISO date (YYYY-MM-DD), sadece duration == "custom" iken
+
+class AddProjectMemberRequest(BaseModel):
+    user_id: int
+
+class PermissionCheckRequest(BaseModel):
+    os_username: str
+    project_name: str
+    file_path: str
+    mode: str  # "read" | "write"
+
+class AuditEventRequest(BaseModel):
+    user_id: Optional[int] = None
+    project_id: Optional[int] = None
+    event_type: str
+    tool_name: Optional[str] = None
+    file_path: Optional[str] = None
+    query_text: Optional[str] = None
+    result: Optional[str] = None
+    detail: Optional[dict] = None
+    latency_ms: Optional[float] = None
 
 def get_current_user(authorization: Optional[str] = Header(None)) -> dict:
     if not authorization or not authorization.startswith("Bearer "):
@@ -246,18 +268,31 @@ def list_projects(user: dict = Depends(get_current_user)):
     cursor = conn.cursor()
 
     try:
-        cursor.execute(
-            """
-            SELECT p.id, p.name, p.created_by, p.created_at,
+        cursor.execute("SELECT name FROM roles WHERE id = %s", (user["role_id"],))
+        role = cursor.fetchone()
+        is_manager = bool(role) and role["name"] == "manager"
+
+        base_query = """
+            SELECT p.id, p.name, p.created_by, p.created_at, p.workspace_path,
                    COALESCE(json_agg(
                        json_build_object('id', f.id, 'folder_name', f.folder_name, 'folder_path', f.folder_path)
                    ) FILTER (WHERE f.id IS NOT NULL), '[]') AS folders
             FROM projects p
             LEFT JOIN project_folders f ON f.project_id = p.id
-            GROUP BY p.id
-            ORDER BY p.created_at DESC
-            """
-        )
+        """
+
+        if is_manager:
+            cursor.execute(
+                base_query + " GROUP BY p.id ORDER BY p.created_at DESC"
+            )
+        else:
+            cursor.execute(
+                base_query
+                + " JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = %s"
+                + " GROUP BY p.id ORDER BY p.created_at DESC",
+                (int(user["sub"]),)
+            )
+
         return cursor.fetchall()
 
     finally:
@@ -270,9 +305,13 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
     cursor = conn.cursor()
 
     try:
+        # ingestion/pipeline.py'deki index_root ile birebir eşleşmesi gereken,
+        # mutlak/resolve edilmiş yol — aksi halde RAG filtresi sessizce boş sonuç döner.
+        workspace_path = str(Path(WORKSPACE_ROOT, request.name).resolve())
+
         cursor.execute(
-            "INSERT INTO projects (name, created_by) VALUES (%s, %s) RETURNING id, name, created_by, created_at",
-            (request.name, int(user["sub"]))
+            "INSERT INTO projects (name, created_by, workspace_path) VALUES (%s, %s, %s) RETURNING id, name, created_by, created_at, workspace_path",
+            (request.name, int(user["sub"]), workspace_path)
         )
         project = cursor.fetchone()
 
@@ -285,13 +324,31 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
             )
             folders.append(cursor.fetchone())
 
+        cursor.execute("SELECT id, name FROM roles")
+        roles_by_name = {r["name"]: r["id"] for r in cursor.fetchall()}
+
+        role_patterns = []
+        if "frontend" in roles_by_name:
+            role_patterns.append((roles_by_name["frontend"], "FRONTEND/", True, True))
+            role_patterns.append((roles_by_name["frontend"], "BACKEND/", True, False))
+        if "backend" in roles_by_name:
+            role_patterns.append((roles_by_name["backend"], "BACKEND/", True, True))
+            role_patterns.append((roles_by_name["backend"], "FRONTEND/", True, False))
+        if "manager" in roles_by_name:
+            role_patterns.append((roles_by_name["manager"], "*", True, True))
+
+        for role_id, folder_path, can_read, can_write in role_patterns:
+            cursor.execute(
+                "INSERT INTO role_file_patterns (role_id, project_id, folder_path, can_read, can_write) VALUES (%s, %s, %s, %s, %s)",
+                (role_id, project["id"], folder_path, can_read, can_write)
+            )
+
         conn.commit()
 
         # Fiziksel klasörleri de oluştur (best-effort; DB kaydı asıl kaynak)
         try:
-            project_dir = os.path.join(WORKSPACE_ROOT, request.name)
-            os.makedirs(os.path.join(project_dir, "FRONTEND"), exist_ok=True)
-            os.makedirs(os.path.join(project_dir, "BACKEND"), exist_ok=True)
+            os.makedirs(os.path.join(workspace_path, "FRONTEND"), exist_ok=True)
+            os.makedirs(os.path.join(workspace_path, "BACKEND"), exist_ok=True)
         except OSError:
             pass
 
@@ -419,6 +476,156 @@ def reject_permission_request(request_id: int, user: dict = Depends(require_mana
 
         conn.commit()
         return {"message": "Talep reddedildi."}
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/projects/{project_id}/members")
+def add_project_member(project_id: int, request: AddProjectMemberRequest, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        cursor.execute("SELECT id FROM users WHERE id = %s", (request.user_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+
+        cursor.execute(
+            """
+            INSERT INTO project_members (project_id, user_id) VALUES (%s, %s)
+            ON CONFLICT (project_id, user_id) DO NOTHING
+            RETURNING project_id, user_id, assigned_at
+            """,
+            (project_id, request.user_id)
+        )
+        member = cursor.fetchone()
+        conn.commit()
+
+        return member or {"message": "Kullanıcı zaten proje üyesi."}
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.get("/audit")
+def get_audit_log(
+    user_id: Optional[int] = None,
+    project_id: Optional[int] = None,
+    limit: int = 100,
+    _: dict = Depends(require_manager)
+):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        conditions = []
+        params = []
+        if user_id is not None:
+            conditions.append("user_id = %s")
+            params.append(user_id)
+        if project_id is not None:
+            conditions.append("project_id = %s")
+            params.append(project_id)
+
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        params.append(min(limit, 1000))
+
+        cursor.execute(
+            f"SELECT * FROM ai_audit_log {where_clause} ORDER BY ts DESC LIMIT %s",
+            params
+        )
+        return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        conn.close()
+
+# Not: bu uçların gerçek çağrıcısı (Faz 2 hook'u) henüz yok; şimdilik mevcut
+# JWT (get_current_user) ile korunuyor. Hook'un çağrı biçimi (servis token'ı mı,
+# kullanıcı JWT'si mi) Faz 2'de netleşince değişebilir.
+@app.post("/internal/permissions/check")
+def check_permission(request: PermissionCheckRequest, user: dict = Depends(get_current_user)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            "SELECT id, role_id FROM users WHERE os_username = %s",
+            (request.os_username,)
+        )
+        target_user = cursor.fetchone()
+        if not target_user:
+            return {"allowed": False, "reason": "os_username eşleşmiyor."}
+
+        cursor.execute("SELECT id FROM projects WHERE name = %s", (request.project_name,))
+        project = cursor.fetchone()
+        if not project:
+            return {"allowed": False, "reason": "Proje bulunamadı."}
+
+        # role_file_patterns: en uzun eşleşen prefix kazanır; "*" en düşük öncelikli genel kural.
+        cursor.execute(
+            "SELECT folder_path, can_read, can_write FROM role_file_patterns WHERE role_id = %s AND project_id = %s",
+            (target_user["role_id"], project["id"])
+        )
+        patterns = cursor.fetchall()
+
+        best_match = None
+        for pattern in patterns:
+            prefix = "" if pattern["folder_path"] == "*" else pattern["folder_path"]
+            if request.file_path.startswith(prefix):
+                if best_match is None or len(prefix) > len(best_match["folder_path"] if best_match["folder_path"] != "*" else ""):
+                    best_match = pattern
+
+        allowed = False
+        if best_match:
+            allowed = best_match["can_write"] if request.mode == "write" else best_match["can_read"]
+
+        if not allowed:
+            # Onaylı, süresi dolmamış bir izin talebi varsa varsayılan kuralı geçersiz kılar.
+            cursor.execute(
+                """
+                SELECT id FROM permission_requests
+                WHERE requested_by = %s AND project_id = %s AND file_path = %s
+                  AND status = 'approved' AND expires_at > NOW()
+                """,
+                (target_user["id"], project["id"], request.file_path)
+            )
+            if cursor.fetchone():
+                allowed = True
+
+        return {"allowed": allowed}
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/internal/audit")
+def record_audit_event(request: AuditEventRequest, user: dict = Depends(get_current_user)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            """
+            INSERT INTO ai_audit_log
+                (user_id, project_id, event_type, tool_name, file_path, query_text, result, detail, latency_ms)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (
+                request.user_id, request.project_id, request.event_type, request.tool_name,
+                request.file_path, request.query_text, request.result,
+                json.dumps(request.detail) if request.detail is not None else None,
+                request.latency_ms
+            )
+        )
+        conn.commit()
+        return cursor.fetchone()
 
     finally:
         cursor.close()
