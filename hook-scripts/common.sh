@@ -64,7 +64,7 @@ invoke_audit_log() {
     -H "Content-Type: application/json" \
     -H "Authorization: Bearer $AUTH_TOKEN" \
     -d "$(jq -n --arg et "$event_type" --arg tn "$tool_name" --arg fp "$file_path" \
-      --arg r "$result" --argjson l "${latency_ms:-0}" \
-      '{event_type:$et, tool_name:$tn, file_path:$fp, result:$r, latency_ms:$l}')" \
+      --arg r "$result" --argjson l "${latency_ms:-0}" --arg pn "$PROJECT_NAME" \
+      '{event_type:$et, tool_name:$tn, file_path:$fp, result:$r, latency_ms:$l, project_name:$pn}')" \
     >/dev/null 2>&1
 }

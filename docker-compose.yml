@@ -32,14 +32,17 @@ services:
       # container'ın Docker ağı üzerinden postgres'e ulaşması için burada eziyoruz.
       DATABASE_URL: postgresql://cline_user:cline_password@postgres:5432/cline_db
       WORKSPACE_ROOT: /workspace
-      # Host'taki gerçek mutlak yol (bu compose dosyasının bulunduğu dizine göre
-      # ./workspace) — DB'ye workspace_path olarak yazılır, RAG bare-host süreci ve
-      # Remote-SSH launch URI'si bunu kullanır (bkz. faz3.md "HOST_WORKSPACE_ROOT
-      # ayrımı"). Docker Compose bu dosyayla aynı dizindeki .env'den okur; oraya
-      # HOST_WORKSPACE_ROOT=/gerçek/host/yolu/workspace eklenmeli, aksi halde boş kalır
-      # ve backend WORKSPACE_ROOT'a düşer (yalnızca container'sız/dev kurulumda doğru).
-      HOST_WORKSPACE_ROOT: ${HOST_WORKSPACE_ROOT:-}
-      SSH_HOST: ${SSH_HOST:-}
+      # QDRANT_HOST varsayilani "localhost" - container icinde bu, Qdrant'in kendi
+      # ayri container'i degil, backend'in KENDI icini isaret eder (canli entegrasyon
+      # testinde GET /rag/status'un sessizce 0 donmesiyle yakalandi - get_rag_status
+      # baglanti hatasini bir except Exception: return 0 icinde yutuyordu).
+      QDRANT_HOST: qdrant
+      # HOST_WORKSPACE_ROOT ve SSH_HOST buradan DEĞİL, ./backend/.env'den (env_file,
+      # yukarıda) geliyor — host'taki gerçek mutlak yol, DB'ye workspace_path olarak
+      # yazılır, RAG bare-host süreci ve Remote-SSH launch URI'si bunu kullanır (bkz.
+      # faz3.md "HOST_WORKSPACE_ROOT ayrımı"). Burada tekrar tanımlamıyoruz çünkü
+      # `environment:` `env_file:`'ı ezer — boş bir ${...} substitution buraya
+      # yazılsaydı backend/.env'deki gerçek değeri sessizce sıfırlardı.
     volumes:
       - ./workspace:/workspace
     depends_on:

@@ -66,6 +66,11 @@ CORPORATE_DOCS_ROOT = os.getenv("CORPORATE_DOCS_ROOT")
 DEFAULT_EXCLUDE_DIRS = {
     ".git", "node_modules", "__pycache__", "dist", "build", ".venv", "venv",
     ".next", ".turbo", "out", ".cache", "target", ".pytest_cache", ".mypy_cache",
+    # .clinerules: proje icerigi degil, Cline'in kendi kural/hook tooling'i - ozellikle
+    # .clinerules/hooks/.auth_token (backend'in mint ettigi uzun omurlu JWT) buraya
+    # dahilse asla indekslenmemeli. Canli entegrasyon testinde bu token'in gercekten
+    # indekslendigi (SECURITY_EXCLUDE_PATTERNS onu yakalamiyordu) tespit edildi.
+    ".clinerules",
 }
 
 # .gitignore'dan bagimsiz, her zaman uygulanan guvenlik disi tutma kaliplari.
@@ -73,6 +78,9 @@ DEFAULT_EXCLUDE_DIRS = {
 SECURITY_EXCLUDE_PATTERNS = [
     ".env", ".env.*", "*.pem", "*.key", "id_rsa", "id_rsa.pub", "*.pfx", "*.p12",
     "*.crt", "*credentials*", "*secret*", "*.keystore", "*.jks",
+    # Defense-in-depth: .clinerules DEFAULT_EXCLUDE_DIRS'ta da haric tutuluyor, ama
+    # birisi .auth_token'i baska bir dizine kopyalarsa/tasirsa yine de yakalanmali.
+    ".auth_token", "*.token", "*_token",
 ]
 
 # Dosya boyutu siniri (bayt) - cok buyuk / muhtemelen binary dosyalari atla.
