@@ -220,8 +220,10 @@ def provision_workspace(project_id: int, user_id: int) -> None:
     # workspace_path/.clinerules/00-stack.md, 01-tools.md, 02-scope.md yazılır (taslak 2.3 aynen)
 ```
 
-`.clinerules/hooks/*` ve `.clinerules/00-stack.md` `.gitignore`'a eklenir (Faz 1'de zaten
-`.clinerules/00-stack.md` vardı, `hooks/` eklenecek) — otomatik üretilen, kullanıcıya özel içerik.
+`.clinerules/hooks/*` (içinde `.auth_token` gibi kullanıcıya özel içerik var) ek bir `.gitignore`
+kuralı gerektirmiyor — provizyon her zaman `workspace/<proje>/.clinerules/hooks/` altına yazıyor
+ve `/workspace/` zaten kökteki `.gitignore`'da (Faz 1). `hook-scripts/` (repo kökünde, şablonların
+kendisi) ise **commit edilir** — bunlar sır içermez, provizyon zamanı kopyalanan kaynak dosyalardır.
 
 **Doğrulama notu:** `provision_workspace` bu makinede tek kullanıcı (`ASUS`) için manuel
 çağrılıp `.ps1` dosyalarının gerçekten `.clinerules/hooks/` altına düştüğü ve Cline VS Code
@@ -269,11 +271,11 @@ reposu için şablon/örnek olarak kullanılabilir ama doğrudan taşınmamalı 
 
 ## Kritik dosyalar
 
-- `ai-code-platform/hook-scripts/PreToolUse.ps1`, `PostToolUse.ps1`, `UserPromptSubmit.ps1` — yeni
+- `ai-code-platform/hook-scripts/PreToolUse.ps1`, `PostToolUse.ps1`, `UserPromptSubmit.ps1`, `common.ps1` — yeni
 - `ai-code-platform/backend/provisioning.py` — yeni
+- `ai-code-platform/rag-platform/scripts/hook_query.py` — yeni (retrieval-only, `UserPromptSubmit.ps1`'in çağırdığı)
 - `ai-code-platform/scripts/provision_user.sh`, `scripts/revoke_expired_permissions.py` — yeni (Linux hedefi, bu makinede test edilemez)
 - `ai-code-platform/corporate-docs/` — yeni repo (ayrı)
-- `.gitignore` — `.clinerules/hooks/` eklenir
 
 ---
 
