@@ -1,0 +1,129 @@
+# RAG Platform
+
+`rag_project_brief.md`'deki plana gore kurulan, tamamen lokal calisan kurumsal
+RAG katmani. Ingestion pipeline (kesif -> parse -> chunk -> embed -> index),
+retriever + generation, ve bir MCP server iceriyor.
+
+## Mimari ozeti
+
+- **Embedding**: kaynak turune gore iki farkli, zaten kurulu/basit Ollama modeli
+  - kod -> `all-minilm` (kucuk/hizli, 384-dim)
+  - dokuman/metin -> `nomic-embed-text` (uzun context, 768-dim)
+- **Vector DB**: Qdrant, iki collection (`code_chunks`, `doc_chunks`) - farkli
+  embedding boyutlari nedeniyle ayri.
+- **LLM**: Ollama `qwen2.5-coder:3b` (degistirilebilir, `.env` -> `LLM_MODEL`).
+- **Iki ayri Ollama sunucusu (Intel GPU + CPU hibrit)**:
+  - `OLLAMA_EMBED_HOST` (varsayilan `localhost:11434`) -> IPEX-LLM'in Intel GPU
+    (SYCL) destekli Ollama build'i. Embedding modelleri (bert/nomic-bert
+    mimarisi) bu GPU'da sorunsuz calisiyor - gercek hizlanma sagliyor.
+  - `OLLAMA_LLM_HOST` (varsayilan `localhost:11435`) -> standart (CPU) Ollama.
+    IPEX-LLM'in SYCL backend'i, causal-attention generation modellerinde
+    (llama3 VE qwen2.5-coder:3b ile dogrulandi) "GenXLowering failed ...
+    only f32 native instruction" hatasiyla cokuyor - bu Intel Iris Xe
+    surucusune (31.0.101.4255, ASUS'un bu model icin yayinladigi son surum)
+    ozgu, model-bagimsiz bir sinirlama. Bu yuzden generation ayri bir
+    CPU-only Ollama surecine yonlendiriliyor. Detaylar icin `config.py` ve
+    `generation/ollama_generator.py`'deki yorumlara bakin.
+- **Parsing/chunking kaynak turune gore**:
+  - kod: tree-sitter (cok dilli) AST -> fonksiyon/metod/class seviyesinde chunk + ayri import chunk'i
+  - config (json/yaml): kucukse tek chunk, buyukse top-level key'e gore
+  - metin/markdown: recursive splitting (+ markdown ise header-based)
+  - pdf/docx: pdfplumber / python-docx ile metin cikarma, sonra recursive splitting
+- **Audit**: her sorgu `audit/audit.db` (SQLite) icine loglanir.
+- **Dokuman kategorileri** (`source_type`): dosya yolundaki dizin adina gore otomatik
+  atanir - `coding_standard`, `adr`, `security_rule`, `api_standard`, `naming_rule`,
+  bunlarin disinda kalanlar `project_document`. Kod dosyalari her zaman `codebase`.
+  (bkz. `config.py` -> `DOC_SOURCE_TYPE_DIR_MAP`)
+
+## Kurulum
+
+```bash
+cd rag-platform
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+copy .env.example .env
+```
+
+Qdrant'i ayaga kaldir:
+
+```bash
+docker compose up -d
+```
+
+Gerekli Ollama modellerini indir (ilk calistirmada):
+
+```bash
+ollama pull nomic-embed-text
+ollama pull all-minilm
+ollama pull qwen2.5-coder:3b
+```
+
+**Iki Ollama sunucusunu baslat** (Intel GPU makinelerde; NVIDIA/AMD GPU'su
+olanlar veya GPU kullanmak istemeyenler tek bir standart Ollama ile devam
+edebilir, `OLLAMA_EMBED_HOST`'u da `OLLAMA_LLM_HOST` ile ayni porta cekerek):
+
+```bash
+# 1) IPEX-LLM'in Intel GPU destekli Ollama'si (embedding icin, port 11434)
+#    Indirme: https://github.com/ipex-llm/ipex-llm/releases (ollama-ipex-llm-*-win.zip)
+cd C:\Users\ASUS\ipex-llm-ollama
+start-ollama.bat
+
+# 2) Standart Ollama (generation icin, farkli bir portta, ayni model klasoru)
+set OLLAMA_HOST=127.0.0.1:11435
+set OLLAMA_MODELS=C:\Users\ASUS\.ollama\models
+"C:\Users\ASUS\AppData\Local\Programs\Ollama\ollama.exe" serve
+```
+
+## Kullanim
+
+**1. Bir dizini indexle** (kod tabani ve/veya kurumsal dokumanlar):
+
+```bash
+python scripts/index_codebase.py "C:\yol\projeye"
+```
+
+Incremental'dir: degismeyen dosyalar tekrar indexlenmez, silinen dosyalarin
+chunk'lari otomatik budanir (pruning).
+
+**2. Retriever + generation'i MCP olmadan test et:**
+
+```bash
+python scripts/query_test.py "X fonksiyonu ne is yapiyor?"
+python scripts/query_test.py "Sifre saklama kurali nedir?" --source-types security_rule
+```
+
+**3. MCP server'i baslat** (Cline/Continue gibi bir MCP client'a baglamak icin):
+
+```bash
+python mcp_server/server.py
+```
+
+Cline MCP ayarlarina (orn. `cline_mcp_settings.json`) eklenecek ornek:
+
+```json
+{
+  "mcpServers": {
+    "rag-platform": {
+      "command": "C:\\Users\\ASUS\\Desktop\\rag-platform\\.venv\\Scripts\\python.exe",
+      "args": ["C:\\Users\\ASUS\\Desktop\\rag-platform\\mcp_server\\server.py"]
+    }
+  }
+}
+```
+
+Sunulan tool'lar: `search_codebase`, `search_coding_standards`,
+`search_security_rules`, `search_adr`, `search_api_standards`,
+`search_naming_rules`, `search_project_documents`, `search_all`. Her biri
+sadece **retrieval** yapar (chunk + kaynak + skor doner); nihai cevabi
+Cline'in kendi LLM'i uretir - ajan degisse bile RAG katmani ayni kalir.
+
+## Acik noktalar (brief'ten, henuz karara baglanmadi)
+
+- **RBAC**: kimin hangi `source_type`'a erisebilecegi tasarlanmadi. `audit/logger.py`
+  bu ihtiyaca hazir (user/role alani eklenip retriever filtresiyle birlestirilebilir).
+- **Wiki/Confluence loader**: API entegrasyonu eklenmedi; ihtiyac netlesince
+  `ingestion/parsers/` altina yeni bir loader eklenebilir (mimari buna uygun).
+- **OCR**: taranmis (image) PDF'ler icin OCR yapilmiyor (`pdf_parser.py`'da not var).
+- **Reranking**: cross-encoder ile ikinci asama reranking eklenmedi (basit
+  cosine top-k + skor birlestirme yeterli gorulup MVP disi birakildi).
