@@ -1,4 +1,4 @@
-const API_BASE = "http://localhost:8000"
+const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:8000"
 
 export class ApiError extends Error {}
 
@@ -60,6 +60,36 @@ export interface PendingPermissionRequest {
 	email: string
 }
 
+export interface LaunchResponse {
+	vscode_uri: string
+	ssh_host: string
+	ssh_user: string
+	remote_path: string
+}
+
+export interface AuditLogEntry {
+	id: number
+	ts: string
+	user_id: number | null
+	project_id: number | null
+	event_type: string
+	tool_name: string | null
+	file_path: string | null
+	query_text: string | null
+	result: string | null
+	detail: unknown
+	latency_ms: number | null
+}
+
+export interface RagCollectionStatus {
+	source_type: string
+	chunk_count: number
+}
+
+export interface RagStatus {
+	collections: RagCollectionStatus[]
+}
+
 export interface MyPermissionRequest {
 	id: number
 	project_id: number
@@ -101,4 +131,17 @@ export const api = {
 
 	rejectRequest: (id: number, token: string) =>
 		request<{ message: string }>(`/permission-requests/${id}/reject`, { method: "POST" }, token),
+
+	launchProject: (projectId: number, token: string) =>
+		request<LaunchResponse>(`/projects/${projectId}/launch`, {}, token),
+
+	auditLog: (token: string, filters?: { userId?: number; projectId?: number }) => {
+		const params = new URLSearchParams()
+		if (filters?.userId) params.set("user_id", String(filters.userId))
+		if (filters?.projectId) params.set("project_id", String(filters.projectId))
+		const query = params.toString()
+		return request<AuditLogEntry[]>(`/audit${query ? `?${query}` : ""}`, {}, token)
+	},
+
+	ragStatus: (token: string) => request<RagStatus>("/rag/status", {}, token),
 }
