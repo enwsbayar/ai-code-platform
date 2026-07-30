@@ -7,16 +7,45 @@ GET /projects/{id}/launch bunu HTTP'ye baglar.
 import os
 import shutil
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from auth import create_access_token
 from database import get_connection
 
+# REPO_ROOT: bu dosyanin KENDI calistigi surecin dosya sistemi gorunumu -
+# hook-scripts/*.ps1|.sh'i KOPYALAMAK icin kullanilir (byte okuma, host'a ozel
+# degil). Host CLI'dan calisirken (backend/.venv/.../python.exe provisioning.py)
+# dogru sekilde repo kokune cozuluyor. Container icinde (GET /projects/{id}/launch
+# tetikleyince) YANLIS olur - backend'in Docker build context'i yalnizca ./backend,
+# hook-scripts/ container'da hic yok - bu yuzden HOOK_SCRIPTS_DIR env ile
+# ezilebilir (docker-compose bir bind-mount ile /hook-scripts saglar).
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HOOK_SCRIPTS_DIR = REPO_ROOT / "hook-scripts"
-RAG_PYTHON = REPO_ROOT / "rag-platform" / ".venv" / "Scripts" / "python.exe"
-RAG_HOOK_QUERY_SCRIPT = REPO_ROOT / "rag-platform" / "scripts" / "hook_query.py"
-RAG_INDEX_SCRIPT = REPO_ROOT / "rag-platform" / "scripts" / "index_codebase.py"
+HOOK_SCRIPTS_DIR = Path(os.getenv("HOOK_SCRIPTS_DIR", str(REPO_ROOT / "hook-scripts")))
+
+# HOST_REPO_ROOT: hook script'lerinin ICINE YAZILAN RAG_PYTHON/RAG_SCRIPT
+# yollari icin - bunlar container'da DEGIL, gelistiricinin/sunucunun kendi
+# makinesinde (Cline'in gercekten calistigi yerde) okunacak, o yuzden HER ZAMAN
+# host-native olmali. Ayarlanmamissa REPO_ROOT'a duser (host CLI'dan calisirken
+# ikisi zaten ayni - HOST_WORKSPACE_ROOT'un backend/main.py'deki karsiligiyla
+# ayni desen, bkz. faz3.md "HOST_WORKSPACE_ROOT ayrımı").
+HOST_REPO_ROOT = os.getenv("HOST_REPO_ROOT", str(REPO_ROOT))
+
+
+def _host_join(root: str, *parts: str) -> str:
+    """main.py'deki _host_join ile ayni mantik - Path(...).resolve() KULLANMAZ,
+    cunku bu surec (container icinde calisirken) host'tan farkli bir OS'te olabilir."""
+    if "\\" in root or (len(root) > 1 and root[1] == ":"):
+        p = PureWindowsPath(root)
+    else:
+        p = PurePosixPath(root)
+    for part in parts:
+        p = p / part
+    return str(p)
+
+
+RAG_PYTHON = _host_join(HOST_REPO_ROOT, "rag-platform", ".venv", "Scripts", "python.exe")
+RAG_HOOK_QUERY_SCRIPT = _host_join(HOST_REPO_ROOT, "rag-platform", "scripts", "hook_query.py")
+RAG_INDEX_SCRIPT = _host_join(HOST_REPO_ROOT, "rag-platform", "scripts", "index_codebase.py")
 
 BACKEND_URL = os.getenv("PROVISION_BACKEND_URL", "http://localhost:8000")
 # Hook script'leri kalici bir Cline oturumu boyunca calisir; normal login token'indan

@@ -607,7 +607,11 @@ def launch_project(project_id: int, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=500, detail=f"Workspace provizyonu başarısız: {exc}")
 
     ssh_target = f"{os_username}@{SSH_HOST}"
-    vscode_uri = f"vscode://vscode-remote/ssh-remote+{ssh_target}{project['workspace_path']}"
+    # VS Code Remote-SSH URI: host ile yol arasinda "/" zorunlu - eksikse VS Code
+    # host adiyla yolu birbirine yapisik okur (canli testte yakalandi). Windows
+    # uzak yolu icin bu, file:// URI'lerindeki gibi "/C:/Users/..." bicimine benzer.
+    remote_path = project["workspace_path"].replace("\\", "/")
+    vscode_uri = f"vscode://vscode-remote/ssh-remote+{ssh_target}/{remote_path}"
 
     return {
         "vscode_uri": vscode_uri,

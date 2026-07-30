@@ -37,14 +37,20 @@ services:
       # testinde GET /rag/status'un sessizce 0 donmesiyle yakalandi - get_rag_status
       # baglanti hatasini bir except Exception: return 0 icinde yutuyordu).
       QDRANT_HOST: qdrant
-      # HOST_WORKSPACE_ROOT ve SSH_HOST buradan DEĞİL, ./backend/.env'den (env_file,
-      # yukarıda) geliyor — host'taki gerçek mutlak yol, DB'ye workspace_path olarak
-      # yazılır, RAG bare-host süreci ve Remote-SSH launch URI'si bunu kullanır (bkz.
-      # faz3.md "HOST_WORKSPACE_ROOT ayrımı"). Burada tekrar tanımlamıyoruz çünkü
-      # `environment:` `env_file:`'ı ezer — boş bir ${...} substitution buraya
-      # yazılsaydı backend/.env'deki gerçek değeri sessizce sıfırlardı.
+      # hook-scripts/*.ps1|.sh'i KOPYALAMAK icin (provisioning.py, GET /projects/{id}/launch
+      # container icinden cagirdiginda) - backend'in Docker build context'i yalnizca
+      # ./backend, hook-scripts/ container'da baska turlu hic mevcut olmaz (canli
+      # entegrasyon testinde /projects/{id}/launch'in 500 donmesiyle yakalandi).
+      HOOK_SCRIPTS_DIR: /hook-scripts
+      # HOST_WORKSPACE_ROOT, HOST_REPO_ROOT ve SSH_HOST buradan DEĞİL, ./backend/.env'den
+      # (env_file, yukarıda) geliyor — host'taki gerçek mutlak yollar, DB'ye workspace_path
+      # olarak ve hook config dosyalarına (RAG_PYTHON.txt vb.) yazılır; RAG bare-host süreci
+      # ve Remote-SSH launch URI'si bunları kullanır (bkz. faz3.md "HOST_WORKSPACE_ROOT
+      # ayrımı"). Burada tekrar tanımlamıyoruz çünkü `environment:` `env_file:`'ı ezer —
+      # boş bir ${...} substitution buraya yazılsaydı gerçek değeri sessizce sıfırlardı.
     volumes:
       - ./workspace:/workspace
+      - ./hook-scripts:/hook-scripts:ro
     depends_on:
       postgres:
         condition: service_healthy
