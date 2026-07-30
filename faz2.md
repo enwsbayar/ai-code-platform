@@ -66,9 +66,17 @@ File: <path>` satırından regex ile çıkarılmalı).
 
 ### 4. `os.getuid()`/`pwd.getpwuid()` bu makinede (Windows) çalışmaz
 
-Faz 1'in `rag-platform/identity.py`'sinde zaten `getpass.getuser()` fallback'iyle çözüldü, "gerçek
-güvenlik sınırı değil" notuyla. Faz 2'nin hook script'leri de aynı kısıtı miras alıyor: PowerShell
-tarafında OS kullanıcısı `$env:USERNAME` ile okunacak, bu Windows'ta spoof edilebilir.
+**Düzeltildi (canlı entegrasyon sırasında).** İlk yazıldığında `identity.py`'de `getpass.getuser()`
+fallback'i kullanılmıştı, "gerçek güvenlik sınırı değil" notuyla — `getpass.getuser()` `USERNAME`
+ortam değişkenini okuyor, `$env:USERNAME = "başkası"` ile trivial şekilde sahtelenebiliyordu. Canlı
+testte bu doğrulandı: aynı makinede `getpass.getuser()` sahte değeri döndü, ama `os.getlogin()`
+(Win32 `GetUserNameW()` — sürecin gerçek erişim token'ından okuyor, ortam değişkeni değil) aynı
+sahtelemeye karşı etkilenmedi. `identity.py` artık `os.getlogin()` kullanıyor — bu, Linux'taki
+`os.getuid()` ile **eşdeğer gerçek bir güvenlik sınırı**, Windows dev fallback'i değil. Aynı gerekçeyle
+`scripts/provision_user.ps1` (Windows-native, `New-LocalUser`+`icacls`) `provision_user.sh`'ın
+(Linux, `useradd`+`setfacl`) tam karşılığı olarak yazıldı — iki bilgisayarda da (bu makine dahil)
+Linux userspace olmadığı ortaya çıkınca, Faz 2.2'nin "asıl duvar" hedefi Windows üzerinde de gerçek
+bir güvenlik sınırıyla (NTFS ACL + gerçek yerel Windows hesabı) karşılanıyor.
 
 ### 5. `hooksEnabled` kullanıcı tarafından kapatılabilen global bir VS Code ayarı (varsayılan `true`)
 
@@ -112,8 +120,8 @@ tercih ederse tek değişen `PreToolUse.ps1` script'indeki karar dalı olur, ger
 ```
 
 2.1 önce gelmeli çünkü 2.3'ün provizyon script'i 2.1'de yazılan hook dosyalarını workspace'e
-kopyalıyor. 2.2 bağımsız bir OS/altyapı işi, paralel ilerleyebilir ama önce hangi izin modelinin
-(Windows ACL mi, Linux grup mu — bkz. "Açık konular") kullanılacağına karar verilmeli.
+kopyalıyor. 2.2 bağımsız bir OS/altyapı işi, paralel ilerleyebilir — hem Windows (`icacls`) hem
+Linux (`setfacl`) yolu yazıldı, platforma göre otomatik seçiliyor (bkz. 2.2).
 
 ---
 
@@ -183,24 +191,26 @@ yönlendirme. Gerçek bir "tool" ile otomatikleştirmek Faz 3 kapsamına (panel 
 Taslağın kendi ifadesiyle "asıl duvar burası" — 2.1'in `hooksEnabled` ile kapatılabilir olması bunu
 daha da kritik yapıyor.
 
-**Bu makinede (Windows, tek geliştirici) doğrulanabilecek, prod'da (muhtemelen Linux sunucu)
-farklı olacak kısım:**
-- Windows: `icacls` ile `workspace/<proje>/FRONTEND` ve `BACKEND` klasörlerine kullanıcı bazlı
-  ACL (`icacls <path> /grant <domain>\<os_username>:(OI)(CI)F`) — geliştirme/tek-makine senaryosu
-  için taslanabilir ama **gerçek çok-kullanıcılı izolasyon garantisi vermiyor** (aynı Windows
-  hesabı altında çalışan herkes aynı dosya sistemi haklarına sahip oluyor — `identity.py`'nin
-  zaten belirttiği "Windows dev fallback, güvenlik sınırı değil" kısıtının dosya sistemi karşılığı).
-- Linux (gerçek prod hedefi, "AD/LDAP" açık konusuyla bağlantılı): her panel kullanıcısı için
-  gerçek bir OS hesabı (`useradd`), `workspace/<proje>/FRONTEND` → frontend grubuna `rwx`,
-  diğerlerine `r-x`; `chgrp`+`chmod g+s` (setgid) ile yeni dosyaların grubu miras alması sağlanır.
-  **Bu makinede test edilemez** (WSL'de yalnızca `docker-desktop` dağıtımı var, genel amaçlı Linux
-  userspace yok — Faz 0/1'in aynı kısıtı).
+**Düzeltildi (canlı entegrasyon sırasında) — Windows-native, iki bilgisayarda da gerçek Linux
+userspace bulunmadığı ortaya çıkınca.** Her iki platform da artık gerçek bir güvenlik sınırı
+sağlıyor, biri diğerinin "geçici/eksik" hali değil:
 
-**`scripts/provision_user.sh`** (yeni, Linux hedefi için; bu makinede çalıştırılamaz ama yazılabilir):
-- `sync_users.py`'dan `os_username` boş olan kullanıcıları bulur, `useradd` + rastgele parola/SSH
-  key provizyonu (gerçek mekanizma "AD/LDAP" açık konusuna bağlı — bkz. altta)
-- Onaylanmış `permission_requests` satırlarını geçici ACL'e çevirir (`setfacl -m u:<user>:rw <path>`),
-  `expires_at` dolduğunda bir cron (`scripts/revoke_expired_permissions.py`, yeni) `setfacl -x` ile geri alır
+- **Windows: `scripts/provision_user.ps1`** — `New-LocalUser` ile gerçek bir yerel Windows hesabı
+  açar (rastgele parola, ilk girişte değiştirilmesi zorunlu — gerçek parola/SSO dağıtımı hâlâ
+  AD/LDAP kararına bağlı, bilinçli eksik). `Assign-ProjectGroup`, proje başına
+  `proj-<isim>-frontend`/`proj-<isim>-backend` yerel gruplarını oluşturup `icacls` ile
+  `(OI)(CI)M` (Modify, alt klasör/dosyalara miras) izni veriyor — Linux'taki `setgid+chgrp`'in NTFS
+  karşılığı. `identity.py` artık `os.getlogin()` kullandığı için (bkz. 2.1'in 4. maddesi) bu artık
+  **gerçek çok-kullanıcılı izolasyon** — "aynı Windows hesabı altında çalışan herkes aynı haklara
+  sahip" kısıtı, her geliştiricinin **kendi** hesabı olduğu için ortadan kalkıyor.
+- **Linux: `scripts/provision_user.sh`** — `useradd` + proje grupları, aynı mantık. **Bu makinede
+  test edilemez** (Faz 0/1'in aynı kısıtı — genel amaçlı Linux userspace yok), Windows-native yol
+  canlı doğrulandı, Linux yolu kod olarak hazır ama doğrulanmamış durumda kalıyor.
+
+**`scripts/revoke_expired_permissions.py`** — platforma göre `icacls /remove:g` (Windows) ya da
+`setfacl -x` (Linux) ile onaylanmış `permission_requests`'in süresi dolunca geçici ACL'i geri alır;
+her iki araç da idempotent (zaten kaldırılmış bir ACL'de no-op), ayrı bir "revoked" durumu DB'de
+tutulmuyor.
 
 ---
 
@@ -274,7 +284,10 @@ reposu için şablon/örnek olarak kullanılabilir ama doğrudan taşınmamalı 
 - `ai-code-platform/hook-scripts/PreToolUse.ps1`, `PostToolUse.ps1`, `UserPromptSubmit.ps1`, `common.ps1` — yeni
 - `ai-code-platform/backend/provisioning.py` — yeni
 - `ai-code-platform/rag-platform/scripts/hook_query.py` — yeni (retrieval-only, `UserPromptSubmit.ps1`'in çağırdığı)
-- `ai-code-platform/scripts/provision_user.sh`, `scripts/revoke_expired_permissions.py` — yeni (Linux hedefi, bu makinede test edilemez)
+- `ai-code-platform/scripts/provision_user.ps1` — yeni, Windows-native, canlı doğrulandı (`New-LocalUser`/`os.getlogin()` spoof testi)
+- `ai-code-platform/scripts/provision_user.sh` — yeni, Linux hedefi, bu makinede test edilemez
+- `ai-code-platform/scripts/revoke_expired_permissions.py` — yeni, platforma göre `icacls`/`setfacl`
+- `ai-code-platform/rag-platform/identity.py` — `getpass.getuser()` → `os.getlogin()` (canlı testte spoof edilebilirlik kanıtlandı, düzeltildi)
 - `ai-code-platform/corporate-docs/` — yeni repo (ayrı)
 
 ---
@@ -285,7 +298,7 @@ reposu için şablon/örnek olarak kullanılabilir ama doğrudan taşınmamalı 
 |---|---|
 | **Karar C onayı** | Bu plan A/B/C arasından C'yi seçti (bkz. "2.1 tasarım kararı"); kullanıcı A'yı tercih ederse yalnızca `PreToolUse.ps1`'in karar dalı değişir |
 | **`hooksEnabled` bypass** | Sunucu tarafında engellenemez; 2.2 (OS ACL) bunun için asıl bağımlılık |
-| **Windows ACL ≠ gerçek izolasyon** | Bu makinede yalnızca tek-kullanıcı/dev senaryosu doğrulanabilir; gerçek garanti Linux dağıtımını bekliyor |
-| **AD/LDAP** (taslağın kendi açık konusu) | `os_username` kaynağı — gerçek ortamda dizin servisi var mı henüz belli değil, `provision_user.sh`'ın kimlik oluşturma kısmı buna bağımlı |
+| **AD/LDAP** (taslağın kendi açık konusu) | `os_username` kaynağı — gerçek ortamda dizin servisi var mı henüz belli değil, `provision_user.ps1`/`.sh`'ın gerçek parola/SSO dağıtımı buna bağımlı (bilinçli eksik bırakıldı, rastgele geçici parola atanıyor) |
+| **`scripts/provision_user.sh` (Linux) hâlâ test edilemiyor** | Windows-native yol canlı doğrulandı (`New-LocalUser`+`icacls`+`os.getlogin()` spoof testi); Linux yolu kod olarak hazır ama iki makinede de genel amaçlı Linux userspace olmadığı için doğrulanamıyor |
 | **MCP tool'u modelin kendiliğinden çağırmaması** (Faz 0.3 KISMEN) | `UserPromptSubmit` hook'u bunu bypass ediyor (garantili enjeksiyon) ama `search_codebase` gibi talep-üzerine tool'lar hâlâ modele bağımlı — Faz 2 kapsamı dışı, model/provider kararına (Faz 0.1 KALDI) bağlı |
 | **`request_file_access` tool'u** | Script hook'larda `registerTool` karşılığı yok; Faz 3'e (panel/izin akışı entegrasyonu) bırakıldı |
