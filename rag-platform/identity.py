@@ -36,10 +36,12 @@ def _resolve_os_username() -> str:
         # gercek guvenlik siniri: spoof etmek zaten o kullanici olarak shell erisimi gerektirir
         import pwd
         return pwd.getpwuid(os.getuid()).pw_name
-    import getpass
-    # env-var tabanli, gercekten spoof edilebilir - Windows'ta bu GUVENLIK SINIRI DEGIL,
-    # yalnizca gelistirme kolayligi icin kullanilir.
-    return getpass.getuser()
+    # os.getlogin() Windows'ta GetUserNameW() Win32 cagrisini kullanir - surecin
+    # gercek erisim token'indaki oturum kimligini doner. getpass.getuser()'in
+    # aksine (USERNAME ortam degiskenini okur, `$env:USERNAME = "baskasi"` ile
+    # trivial sekilde degistirilebilir) bu, os.getuid()'e esdeger gercek bir
+    # guvenlik siniridir - degistirmek gercek bir Windows oturumu acmayi gerektirir.
+    return os.getlogin()
 
 
 def get_identity() -> Identity:
