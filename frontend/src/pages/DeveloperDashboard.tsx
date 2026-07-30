@@ -194,6 +194,10 @@ export function DeveloperDashboard() {
 
 	const pendingCount = myRequests.filter((r) => r.status === "pending").length
 
+	if (!user) {
+		return null
+	}
+
 	return (
 		<div className="min-h-screen bg-slate-100">
 			<header className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-4">
