@@ -1,7 +1,8 @@
-import { BellIcon, FolderIcon, KeyIcon, LoaderCircleIcon, LogOutIcon, XIcon } from "lucide-react"
+import { BellIcon, ExternalLinkIcon, FolderIcon, KeyIcon, LoaderCircleIcon, LogOutIcon, XIcon } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useAuth } from "../context/AuthContext"
 import { api, type MyPermissionRequest, type Project } from "../lib/api"
+import { openProjectInVSCode } from "../lib/vscode"
 
 function formatDate(iso: string) {
 	return new Date(iso).toLocaleDateString("tr-TR")
@@ -252,9 +253,18 @@ export function DeveloperDashboard() {
 					<div className="flex flex-col gap-2">
 						{projects.map((p) => (
 							<div className="rounded-xl border border-slate-200 bg-white px-4 py-3" key={p.id}>
-								<div className="flex items-center gap-3 mb-2">
-									<FolderIcon className="size-5 text-indigo-500" />
-									<p className="text-sm font-medium text-slate-800">{p.name}</p>
+								<div className="flex items-center justify-between gap-3 mb-2">
+									<div className="flex items-center gap-3">
+										<FolderIcon className="size-5 text-indigo-500" />
+										<p className="text-sm font-medium text-slate-800">{p.name}</p>
+									</div>
+									<button
+										className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50"
+										onClick={() => openProjectInVSCode(p.name)}
+										type="button">
+										<ExternalLinkIcon className="size-3.5" />
+										VS Code'da Aç
+									</button>
 								</div>
 								<div className="flex gap-2 pl-8">
 									{p.folders.map((f) => (
