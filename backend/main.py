@@ -6,6 +6,8 @@ from fastapi import FastAPI, HTTPException, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional
+from qdrant_client import QdrantClient
+from qdrant_client.http import models as qmodels
 from database import get_connection
 from auth import verify_password, create_access_token, hash_password, decode_token
 from email_service import generate_code, send_verification_code
@@ -22,6 +24,18 @@ WORKSPACE_ROOT = os.getenv("WORKSPACE_ROOT", "./workspace")
 HOST_WORKSPACE_ROOT = os.getenv("HOST_WORKSPACE_ROOT", WORKSPACE_ROOT)
 SSH_HOST = os.getenv("SSH_HOST")
 DURATION_DAYS = {"1_day": 1, "1_week": 7, "1_month": 30}
+
+# GET /rag/status icin - Faz 1 Stage C'nin "backend Qdrant'a hic dokunmuyor" ayrimini
+# kasitli olarak bozan ilk endpoint (bkz. faz3.md 3.3). rag-platform/config.py'deki
+# CODE_COLLECTION/DOC_COLLECTION/ALL_DOC_SOURCE_TYPES/CODEBASE_SOURCE_TYPE ile
+# senkron tutulmali - backend bare-host rag-platform sürecini import etmiyor
+# (ayrı deployment yüzeyleri), bu yüzden burada bilerek kopyalandı.
+QDRANT_HOST = os.getenv("QDRANT_HOST", "localhost")
+QDRANT_PORT = int(os.getenv("QDRANT_PORT", "6333"))
+CODE_COLLECTION = "code_chunks"
+DOC_COLLECTION = "doc_chunks"
+CODEBASE_SOURCE_TYPE = "codebase"
+DOC_SOURCE_TYPES = ("coding_standard", "adr", "security_rule", "api_standard", "naming_rule", "project_document")
 
 app = FastAPI()
 
@@ -617,9 +631,36 @@ def get_audit_log(
         cursor.close()
         conn.close()
 
-# Not: bu uçların gerçek çağrıcısı (Faz 2 hook'u) henüz yok; şimdilik mevcut
-# JWT (get_current_user) ile korunuyor. Hook'un çağrı biçimi (servis token'ı mı,
-# kullanıcı JWT'si mi) Faz 2'de netleşince değişebilir.
+@app.get("/rag/status")
+def get_rag_status(_: dict = Depends(require_manager)):
+    try:
+        client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Qdrant'a bağlanılamadı: {exc}")
+
+    def count(collection: str, source_type: str) -> int:
+        try:
+            result = client.count(
+                collection_name=collection,
+                count_filter=qmodels.Filter(
+                    must=[qmodels.FieldCondition(key="source_type", match=qmodels.MatchValue(value=source_type))]
+                ),
+                exact=True,
+            )
+            return result.count
+        except Exception:
+            # Koleksiyon henuz olusturulmamis olabilir (ilk indeksleme yapilmadan once).
+            return 0
+
+    collections = [{"source_type": CODEBASE_SOURCE_TYPE, "chunk_count": count(CODE_COLLECTION, CODEBASE_SOURCE_TYPE)}]
+    for source_type in DOC_SOURCE_TYPES:
+        collections.append({"source_type": source_type, "chunk_count": count(DOC_COLLECTION, source_type)})
+
+    return {"collections": collections}
+
+# Not: bu uçların gerçek çağrıcısı artık Faz 2'nin hook script'leri (bkz.
+# hook-scripts/PreToolUse.*, backend/provisioning.py) - mevcut JWT (get_current_user)
+# ile korunuyor, provisioning.py'nin mint ettiği 90 günlük uzun ömürlü token'la çağrılıyor.
 @app.post("/internal/permissions/check")
 def check_permission(request: PermissionCheckRequest, user: dict = Depends(get_current_user)):
     conn = get_connection()
