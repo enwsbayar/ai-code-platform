@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from generation.ollama_generator import answer  # noqa: E402
+from identity import get_identity  # noqa: E402
 from retrieval.retriever import retrieve  # noqa: E402
 
 
@@ -21,7 +22,10 @@ def main() -> None:
     parser.add_argument("--source-types", nargs="*", default=None)
     args = parser.parse_args()
 
-    chunks = retrieve(args.question, top_k=args.top_k, source_types=args.source_types)
+    identity = get_identity()
+    chunks = retrieve(
+        args.question, identity.index_roots, top_k=args.top_k, source_types=args.source_types
+    )
 
     print("=" * 70)
     print("RETRIEVED CHUNKS:")

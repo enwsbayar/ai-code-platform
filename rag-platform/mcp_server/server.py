@@ -16,9 +16,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 
 from audit.logger import log_query  # noqa: E402
+from identity import get_identity  # noqa: E402
 from retrieval.retriever import retrieve  # noqa: E402
 
 mcp = FastMCP("rag-platform")
+
+# RAG_PROJECT ve OS kullanicisi surec boyunca degismiyor - kimlik cozumlemesi
+# bir kez, server baslarken yapilir; hata varsa Cline'a anlasilir bir init
+# hatasi olarak yansir (server hic baslamaz).
+_IDENTITY = get_identity()
 
 
 def _format_results(
@@ -31,10 +37,14 @@ def _format_results(
 ) -> str:
     start = time.time()
     results = retrieve(
-        query, top_k=top_k, source_types=source_types, include_code=include_code, include_docs=include_docs
+        query, _IDENTITY.index_roots, top_k=top_k,
+        source_types=source_types, include_code=include_code, include_docs=include_docs,
     )
     latency_ms = (time.time() - start) * 1000
-    log_query(tool_name, query, source_types, results, latency_ms)
+    log_query(
+        tool_name, query, source_types, results, latency_ms,
+        user_id=_IDENTITY.user_id, project_id=_IDENTITY.project_id,
+    )
 
     if not results:
         return "Alakali bir sonuc bulunamadi."
