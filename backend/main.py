@@ -1,13 +1,14 @@
 import os
 import json
 from datetime import datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from fastapi import FastAPI, HTTPException, Header, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qmodels
+from qdrant_client.http.exceptions import UnexpectedResponse
 from database import get_connection
 from auth import verify_password, create_access_token, hash_password, decode_token
 from email_service import generate_code, send_verification_code
@@ -36,6 +37,22 @@ CODE_COLLECTION = "code_chunks"
 DOC_COLLECTION = "doc_chunks"
 CODEBASE_SOURCE_TYPE = "codebase"
 DOC_SOURCE_TYPES = ("coding_standard", "adr", "security_rule", "api_standard", "naming_rule", "project_document")
+
+
+def _host_join(root: str, name: str) -> str:
+    """HOST_WORKSPACE_ROOT + proje adini birlestirir - Path(...).resolve() KULLANMAZ.
+
+    Bu surec (backend) genelde Linux tabanli bir Docker container'inda calisiyor,
+    ama HOST_WORKSPACE_ROOT baska bir isletim sistemine (orn. Windows sunucu) ait
+    olabilir. Path.resolve() her zaman CALISTIGI surecin OS kurallarini kullanir -
+    container icinde bir Windows yolunu (C:\\...) resolve etmeye calismak, onu
+    goreli bir POSIX yolu sanip container'in kendi cwd'sine gore cozer ve yolu
+    bozar (bkz. faz3.md "workspace_path'in uc baglamda tutarsizligi" - bu, o
+    sorunun canli entegrasyonda ilk kez yakalanan somut bir alt-hatasi).
+    """
+    if "\\" in root or (len(root) > 1 and root[1] == ":"):
+        return str(PureWindowsPath(root) / name)
+    return str(PurePosixPath(root) / name)
 
 app = FastAPI()
 
@@ -84,6 +101,7 @@ class PermissionCheckRequest(BaseModel):
 class AuditEventRequest(BaseModel):
     user_id: Optional[int] = None
     project_id: Optional[int] = None
+    project_name: Optional[str] = None  # verilirse ve project_id verilmemisse buradan cozulur
     event_type: str
     tool_name: Optional[str] = None
     file_path: Optional[str] = None
@@ -333,7 +351,7 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
         # gereken yol - aksi halde RAG filtresi sessizce bos sonuc doner (Faz 1) ya da
         # launch URI'si yanlis yola baglanir (Faz 3).
         container_path = Path(WORKSPACE_ROOT, request.name).resolve()
-        workspace_path = str(Path(HOST_WORKSPACE_ROOT, request.name).resolve())
+        workspace_path = _host_join(HOST_WORKSPACE_ROOT, request.name)
 
         cursor.execute(
             "INSERT INTO projects (name, created_by, workspace_path) VALUES (%s, %s, %s) RETURNING id, name, created_by, created_at, workspace_path",
@@ -648,8 +666,16 @@ def get_rag_status(_: dict = Depends(require_manager)):
                 exact=True,
             )
             return result.count
-        except Exception:
-            # Koleksiyon henuz olusturulmamis olabilir (ilk indeksleme yapilmadan once).
+        except UnexpectedResponse:
+            # Koleksiyon henuz olusturulmamis olabilir (ilk indeksleme yapilmadan once) -
+            # bu beklenen/zararsiz bir durum, sessizce 0 donuyoruz.
+            return 0
+        except Exception as exc:
+            # Baglanti hatasi gibi gercek sorunlari sessizce yutma (canli entegrasyon
+            # testinde QDRANT_HOST yanlis oldugunda tam da bu oldu ve fark edilmesi
+            # gecikti) - loglayip yine de 0 don, tek bir source_type'in hatasi
+            # butun /rag/status cevabini dusurmesin.
+            print(f"[rag/status] {collection}/{source_type} count basarisiz: {exc}")
             return 0
 
     collections = [{"source_type": CODEBASE_SOURCE_TYPE, "chunk_count": count(CODE_COLLECTION, CODEBASE_SOURCE_TYPE)}]
@@ -723,6 +749,16 @@ def record_audit_event(request: AuditEventRequest, user: dict = Depends(get_curr
     cursor = conn.cursor()
 
     try:
+        # Caginin gercek kimligini (hook'un mint edilmis token'i) varsayilan yap -
+        # hook script'leri user_id'yi ayrica göndermiyor, JWT'den zaten biliniyor.
+        user_id = request.user_id if request.user_id is not None else int(user["sub"])
+
+        project_id = request.project_id
+        if project_id is None and request.project_name:
+            cursor.execute("SELECT id FROM projects WHERE name = %s", (request.project_name,))
+            row = cursor.fetchone()
+            project_id = row["id"] if row else None
+
         cursor.execute(
             """
             INSERT INTO ai_audit_log
@@ -731,7 +767,7 @@ def record_audit_event(request: AuditEventRequest, user: dict = Depends(get_curr
             RETURNING id
             """,
             (
-                request.user_id, request.project_id, request.event_type, request.tool_name,
+                user_id, project_id, request.event_type, request.tool_name,
                 request.file_path, request.query_text, request.result,
                 json.dumps(request.detail) if request.detail is not None else None,
                 request.latency_ms

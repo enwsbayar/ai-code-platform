@@ -101,11 +101,12 @@ function Invoke-AuditLog {
     $cfg = Get-ProjectConfig
     try {
         $body = @{
-            event_type = $EventType
-            tool_name  = $ToolName
-            file_path  = $FilePath
-            result     = $Result
-            latency_ms = $LatencyMs
+            event_type   = $EventType
+            tool_name    = $ToolName
+            file_path    = $FilePath
+            result       = $Result
+            latency_ms   = $LatencyMs
+            project_name = $cfg.ProjectName
         } | ConvertTo-Json -Compress
         Invoke-RestMethod -Uri "$($cfg.BackendUrl)/internal/audit" `
             -Method Post -ContentType "application/json" `
