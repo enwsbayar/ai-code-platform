@@ -5,6 +5,7 @@ bagimsiz, CLI'dan da cagrilabilir bir fonksiyon olarak yazildi; Faz 3 onu HTTP'y
 
 import os
 import shutil
+import sys
 from pathlib import Path
 
 from auth import create_access_token
@@ -82,8 +83,22 @@ def provision_workspace(project_id: int, user_id: int) -> Path:
     hooks_dir = workspace_path / ".clinerules" / "hooks"
     hooks_dir.mkdir(parents=True, exist_ok=True)
 
-    for script_name in ("common.ps1", "PreToolUse.ps1", "PostToolUse.ps1", "UserPromptSubmit.ps1"):
-        shutil.copy2(HOOK_SCRIPTS_DIR / script_name, hooks_dir / script_name)
+    # Windows: .ps1 (hook-factory.ts extensionless script'leri Windows'ta yok sayiyor).
+    # Diger platformlar: .sh, calistirilabilir bit ile (bu makinede - Windows - .sh dali
+    # test edilemedi, bkz. faz2.md "Riskler"). common.* her iki platformda da kendi
+    # uzantisiyla kalir - o bir hook degil, digerlerinin `source`/dot-source ettigi
+    # bir kutuphane; PreToolUse/PostToolUse/UserPromptSubmit onu isimle ariyor.
+    hook_names = ("PreToolUse", "PostToolUse", "UserPromptSubmit")
+    if sys.platform == "win32":
+        shutil.copy2(HOOK_SCRIPTS_DIR / "common.ps1", hooks_dir / "common.ps1")
+        for name in hook_names:
+            shutil.copy2(HOOK_SCRIPTS_DIR / f"{name}.ps1", hooks_dir / f"{name}.ps1")
+    else:
+        shutil.copy2(HOOK_SCRIPTS_DIR / "common.sh", hooks_dir / "common.sh")
+        for name in hook_names:
+            dest = hooks_dir / name  # extensionless: Unix hook discovery bunu bekliyor
+            shutil.copy2(HOOK_SCRIPTS_DIR / f"{name}.sh", dest)
+            dest.chmod(dest.stat().st_mode | 0o111)
 
     token = create_access_token(
         {"sub": str(user["id"]), "email": user["email"], "role_id": user["role_id"]},
