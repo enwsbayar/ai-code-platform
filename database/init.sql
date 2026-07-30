@@ -68,3 +68,31 @@ CREATE TABLE permission_requests (
   expires_at       TIMESTAMP,
   created_at       TIMESTAMP NOT NULL DEFAULT NOW()
 );
+
+-- Faz 1: kimlik (os_username) + workspace yolu + proje üyeliği + merkezi audit
+ALTER TABLE users ADD COLUMN os_username VARCHAR(64) UNIQUE;
+ALTER TABLE projects ADD COLUMN workspace_path VARCHAR(512);
+ALTER TABLE projects ADD CONSTRAINT projects_name_unique UNIQUE (name);
+
+CREATE TABLE project_members (
+  project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id     INTEGER NOT NULL REFERENCES users(id),
+  assigned_at TIMESTAMP NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (project_id, user_id)
+);
+
+CREATE TABLE ai_audit_log (
+  id          BIGSERIAL PRIMARY KEY,
+  ts          TIMESTAMP NOT NULL DEFAULT NOW(),
+  user_id     INTEGER REFERENCES users(id),
+  project_id  INTEGER REFERENCES projects(id),
+  event_type  VARCHAR(32) NOT NULL,
+  tool_name   VARCHAR(64),
+  file_path   VARCHAR(512),
+  query_text  TEXT,
+  result      VARCHAR(16),
+  detail      JSONB,
+  latency_ms  REAL
+);
+CREATE INDEX idx_audit_user_ts ON ai_audit_log (user_id, ts DESC);
+CREATE INDEX idx_audit_project_ts ON ai_audit_log (project_id, ts DESC);
