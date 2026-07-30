@@ -1,37 +1,16 @@
-"""Audit/izlenebilirlik: her sorguyu (soru, filtre, getirilen chunk'lar, sure)
-lokal bir SQLite veritabanina loglar.
+"""Audit/izlenebilirlik: her sorguyu (soru, filtre, getirilen chunk'lar, sure,
+kullanici/proje kimligi) merkezi Postgres ai_audit_log tablosuna loglar.
 
-Not (acik nokta): kullanici/yetki (RBAC) katmani henuz tasarlanmadi - kimin
-hangi source_type'a erisebilecegi belirlenince, bu logger'a user/role alani
-eklenip retriever'daki filtrelemeyle birlestirilebilir.
+Not: backend'in /internal/audit HTTP endpoint'i uzerinden DEGIL, dogrudan
+psycopg2 ile yazar - o endpoint, DB kimlik bilgisi olmayan gelecekteki
+Faz 2 TypeScript hook'u icin ayri bir yol.
 """
 
 import json
-import sqlite3
-import time
-from contextlib import closing
-from pathlib import Path
 
-from config import AUDIT_DB_PATH
+import psycopg2
 
-
-def _ensure_db() -> None:
-    Path(AUDIT_DB_PATH).parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(AUDIT_DB_PATH)) as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS query_log (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                timestamp TEXT NOT NULL,
-                tool_name TEXT NOT NULL,
-                query_text TEXT NOT NULL,
-                source_type_filter TEXT,
-                returned_chunks TEXT,
-                latency_ms REAL
-            )
-            """
-        )
-        conn.commit()
+from config import DATABASE_URL
 
 
 def log_query(
@@ -40,23 +19,37 @@ def log_query(
     source_type_filter: list[str] | None,
     returned_chunks: list[dict],
     latency_ms: float,
+    user_id: int | None = None,
+    project_id: int | None = None,
 ) -> None:
-    _ensure_db()
     chunk_summaries = [
         {"file_path": c["metadata"].get("file_path"), "score": c["score"]} for c in returned_chunks
     ]
-    with closing(sqlite3.connect(AUDIT_DB_PATH)) as conn:
-        conn.execute(
-            "INSERT INTO query_log "
-            "(timestamp, tool_name, query_text, source_type_filter, returned_chunks, latency_ms) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
+    detail = {
+        "source_type_filter": source_type_filter,
+        "returned_chunks": chunk_summaries,
+    }
+
+    conn = psycopg2.connect(DATABASE_URL)
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT INTO ai_audit_log
+                (user_id, project_id, event_type, tool_name, query_text, result, detail, latency_ms)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """,
             (
-                time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                user_id,
+                project_id,
+                "rag_query",
                 tool_name,
                 query_text,
-                json.dumps(source_type_filter, ensure_ascii=False) if source_type_filter else None,
-                json.dumps(chunk_summaries, ensure_ascii=False),
+                "ok" if returned_chunks else "empty",
+                json.dumps(detail, ensure_ascii=False),
                 latency_ms,
             ),
         )
         conn.commit()
+    finally:
+        conn.close()

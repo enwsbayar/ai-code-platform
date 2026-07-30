@@ -7,12 +7,11 @@ from embeddings.ollama_embedder import embed_for_source_type
 from vectorstore.qdrant_store import search
 
 
-def _build_filter(source_types: list[str] | None) -> qmodels.Filter | None:
-    if not source_types:
-        return None
-    return qmodels.Filter(
-        must=[qmodels.FieldCondition(key="source_type", match=qmodels.MatchAny(any=source_types))]
-    )
+def _build_filter(index_roots: list[str], source_types: list[str] | None) -> qmodels.Filter:
+    must = [qmodels.FieldCondition(key="index_root", match=qmodels.MatchAny(any=index_roots))]
+    if source_types:
+        must.append(qmodels.FieldCondition(key="source_type", match=qmodels.MatchAny(any=source_types)))
+    return qmodels.Filter(must=must)
 
 
 _CODE_KEYWORDS = [
@@ -30,6 +29,7 @@ def _looks_code_related(query: str) -> bool:
 
 def retrieve(
     query: str,
+    index_roots: list[str],
     top_k: int = TOP_K,
     source_types: list[str] | None = None,
     include_code: bool | None = None,
@@ -50,11 +50,18 @@ def retrieve(
     ile ilgili bir ipucu yoksa kod koleksiyonu hic sorgulanmaz - kucuk bir
     kod koleksiyonu (az sayida dosya) kodla alakasiz her sorguda tum
     chunk'larini dondurup context'i gereksiz yere doldurabiliyor.
+
+    index_roots zorunludur: cagiran taraf (identity.get_identity()) kullanicinin
+    erisebildigi proje/kurumsal dokuman koklerini belirlemeden filtresiz bir
+    sorgu yapilamaz.
     """
+    if not index_roots:
+        raise ValueError("index_roots is required")
+
     if include_code is None:
         include_code = _looks_code_related(query)
 
-    query_filter = _build_filter(source_types)
+    query_filter = _build_filter(index_roots, source_types)
     hits = []
 
     if include_code:

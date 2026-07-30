@@ -52,8 +52,15 @@ SEMANTIC_CHUNK_SIMILARITY_THRESHOLD = float(os.getenv("SEMANTIC_CHUNK_SIMILARITY
 # --- Retrieval ----------------------------------------------------------------
 TOP_K = int(os.getenv("TOP_K", "8"))
 
-# --- Audit ----------------------------------------------------------------
-AUDIT_DB_PATH = os.getenv("AUDIT_DB_PATH", str(BASE_DIR / "audit" / "audit.db"))
+# --- Kimlik / proje izolasyonu ---------------------------------------------
+# MCP server disi (backend/ai-code-platform), bare host sureci olarak
+# calistigi icin Docker-ici "postgres" host adini degil localhost'u kullanir.
+DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://cline_user:cline_password@localhost:5432/cline_db")
+# Projeyi isme gore cozer (projects.name UNIQUE); varsayilan yok - zorunlu.
+RAG_PROJECT = os.getenv("RAG_PROJECT")
+# Projeye ozel workspace_path disinda, tum projelerin ortak erisebildigi
+# kurumsal dokuman koku (opsiyonel).
+CORPORATE_DOCS_ROOT = os.getenv("CORPORATE_DOCS_ROOT")
 
 # --- Dosya kesfi / guvenlik filtresi ----------------------------------------
 DEFAULT_EXCLUDE_DIRS = {

@@ -39,6 +39,20 @@ def ensure_collections() -> None:
             ),
         )
 
+    # Retrofit olarak, sadece koleksiyon yeni olusturulduysa degil her zaman:
+    # code_chunks/doc_chunks zaten var ve dolu olabilir, index eksikse filtreli
+    # arama (index_root/source_type) sessizce yavas/eksik calisir. create_payload_index
+    # zaten var olan bir index icin de guvenle (no-op'a yakin) tekrar cagrilabilir.
+    for collection in (CODE_COLLECTION, DOC_COLLECTION):
+        client.create_payload_index(
+            collection_name=collection, field_name="index_root",
+            field_schema=qmodels.PayloadSchemaType.KEYWORD,
+        )
+        client.create_payload_index(
+            collection_name=collection, field_name="source_type",
+            field_schema=qmodels.PayloadSchemaType.KEYWORD,
+        )
+
 
 def point_id(index_root: str, file_path: str, chunk_index: int) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"{index_root}::{file_path}::{chunk_index}"))
