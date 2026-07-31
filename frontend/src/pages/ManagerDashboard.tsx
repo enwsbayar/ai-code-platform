@@ -3,6 +3,16 @@ import { useEffect, useState } from "react"
 import { useAuth } from "../context/AuthContext"
 import { api, type PendingPermissionRequest, type Project } from "../lib/api"
 import { openProjectInVSCode } from "../lib/vscode"
+import { AuditPage } from "./AuditPage"
+import { DocumentsPage } from "./DocumentsPage"
+
+type Tab = "projects" | "audit" | "documents"
+
+const TABS: { id: Tab; label: string }[] = [
+	{ id: "projects", label: "Projeler" },
+	{ id: "audit", label: "Audit" },
+	{ id: "documents", label: "Dokümanlar" },
+]
 
 type Duration = "1_day" | "1_week" | "1_month" | "custom"
 
@@ -235,6 +245,7 @@ export function ManagerDashboard() {
 	const [showNewProject, setShowNewProject] = useState(false)
 	const [showNotifications, setShowNotifications] = useState(false)
 	const [approvingRequest, setApprovingRequest] = useState<PendingPermissionRequest | null>(null)
+	const [activeTab, setActiveTab] = useState<Tab>("projects")
 
 	const loadData = async () => {
 		if (!user) {
@@ -260,6 +271,10 @@ export function ManagerDashboard() {
 		}
 		await api.rejectRequest(r.id, user.token)
 		loadData()
+	}
+
+	if (!user) {
+		return null
 	}
 
 	return (
@@ -307,50 +322,73 @@ export function ManagerDashboard() {
 			</header>
 
 			<main className="mx-auto max-w-3xl px-6 py-8">
-				<div className="flex items-center justify-between mb-4">
-					<h2 className="text-sm font-semibold text-slate-700">Projeler</h2>
-					<button
-						className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700"
-						onClick={() => setShowNewProject(true)}
-						type="button">
-						<PlusIcon className="size-4" />
-						Yeni Proje Oluştur
-					</button>
+				<div className="mb-6 flex gap-1 border-b border-slate-200">
+					{TABS.map((t) => (
+						<button
+							className={`px-3 py-2 text-sm font-medium border-b-2 -mb-px ${
+								activeTab === t.id
+									? "border-indigo-600 text-indigo-600"
+									: "border-transparent text-slate-500 hover:text-slate-700"
+							}`}
+							key={t.id}
+							onClick={() => setActiveTab(t.id)}
+							type="button">
+							{t.label}
+						</button>
+					))}
 				</div>
 
-				{isLoading ? (
-					<div className="flex justify-center py-12">
-						<LoaderCircleIcon className="size-5 animate-spin text-slate-400" />
-					</div>
-				) : projects.length === 0 ? (
-					<p className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-sm text-slate-400">
-						Henüz proje yok. "Yeni Proje Oluştur" ile başlayın.
-					</p>
-				) : (
-					<div className="flex flex-col gap-2">
-						{projects.map((p) => (
-							<div
-								className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 hover:border-indigo-300 transition-colors"
-								key={p.id}>
-								<div className="flex items-center gap-3">
-									<FolderIcon className="size-5 text-indigo-500" />
-									<div>
-										<p className="text-sm font-medium text-slate-800">{p.name}</p>
-										<p className="text-xs text-slate-400">
-											{p.folders.map((f) => f.folder_name).join(" · ")}
-										</p>
-									</div>
-								</div>
-								<button
-									className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50"
-									onClick={() => openProjectInVSCode(p.name)}
-									type="button">
-									<ExternalLinkIcon className="size-3.5" />
-									VS Code'da Aç
-								</button>
+				{activeTab === "audit" && <AuditPage token={user.token} />}
+				{activeTab === "documents" && <DocumentsPage token={user.token} />}
+
+				{activeTab === "projects" && (
+					<>
+						<div className="flex items-center justify-between mb-4">
+							<h2 className="text-sm font-semibold text-slate-700">Projeler</h2>
+							<button
+								className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+								onClick={() => setShowNewProject(true)}
+								type="button">
+								<PlusIcon className="size-4" />
+								Yeni Proje Oluştur
+							</button>
+						</div>
+
+						{isLoading ? (
+							<div className="flex justify-center py-12">
+								<LoaderCircleIcon className="size-5 animate-spin text-slate-400" />
 							</div>
-						))}
-					</div>
+						) : projects.length === 0 ? (
+							<p className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-sm text-slate-400">
+								Henüz proje yok. "Yeni Proje Oluştur" ile başlayın.
+							</p>
+						) : (
+							<div className="flex flex-col gap-2">
+								{projects.map((p) => (
+									<div
+										className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 hover:border-indigo-300 transition-colors"
+										key={p.id}>
+										<div className="flex items-center gap-3">
+											<FolderIcon className="size-5 text-indigo-500" />
+											<div>
+												<p className="text-sm font-medium text-slate-800">{p.name}</p>
+												<p className="text-xs text-slate-400">
+													{p.folders.map((f) => f.folder_name).join(" · ")}
+												</p>
+											</div>
+										</div>
+										<button
+											className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50"
+											onClick={() => openProjectInVSCode(p.id, user.token)}
+											type="button">
+											<ExternalLinkIcon className="size-3.5" />
+											VS Code'da Aç
+										</button>
+									</div>
+								))}
+							</div>
+						)}
+					</>
 				)}
 			</main>
 
