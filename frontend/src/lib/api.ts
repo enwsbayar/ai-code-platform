@@ -39,12 +39,19 @@ export interface ProjectFolder {
 	folder_path: string
 }
 
+export interface OrganizeResult {
+	status: "already_organized" | "organized"
+	moved: { name: string; to: "FRONTEND" | "BACKEND" }[]
+	unclassified: string[]
+}
+
 export interface Project {
 	id: number
 	name: string
 	created_by: number
 	created_at: string
 	folders: ProjectFolder[]
+	organize_result?: OrganizeResult
 }
 
 export interface PendingPermissionRequest {
@@ -102,14 +109,37 @@ export interface MyPermissionRequest {
 	created_at: string
 }
 
+export interface AssignableRole {
+	id: number
+	name: string
+}
+
 export const api = {
 	login: (username: string, password: string) =>
 		request<LoginResponse>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
 
+	requestCode: (email: string) =>
+		request<{ message: string; role_name: string }>("/auth/request-code", {
+			method: "POST",
+			body: JSON.stringify({ email }),
+		}),
+
+	setPassword: (email: string, code: string, password: string, role?: string) =>
+		request<{ message: string }>("/auth/set-password", {
+			method: "POST",
+			body: JSON.stringify({ email, code, password, role: role ?? null }),
+		}),
+
+	assignableRoles: () => request<AssignableRole[]>("/roles/assignable"),
+
 	listProjects: (token: string) => request<Project[]>("/projects", {}, token),
 
-	createProject: (name: string, token: string) =>
-		request<Project>("/projects", { method: "POST", body: JSON.stringify({ name }) }, token),
+	createProject: (name: string, token: string, sourcePath?: string) =>
+		request<Project>(
+			"/projects",
+			{ method: "POST", body: JSON.stringify({ name, source_path: sourcePath ?? null }) },
+			token,
+		),
 
 	pendingRequests: (token: string) => request<PendingPermissionRequest[]>("/permission-requests/pending", {}, token),
 
