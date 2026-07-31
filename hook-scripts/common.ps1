@@ -1,4 +1,6 @@
 # Paylasilan yardimci fonksiyonlar - PreToolUse.ps1 / PostToolUse.ps1 / UserPromptSubmit.ps1
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 # tarafindan dot-source edilir. provision_workspace() bu dosyayi degistirmeden aynen kopyalar;
 # proje/kullaniciya ozel degerler PROJECT_NAME.txt / BACKEND_URL.txt / .auth_token'dan okunur
 # (script icine gomulmez - ayni sablon her proje icin yeniden kullanilabilsin diye).
@@ -49,8 +51,9 @@ function Get-WrittenPaths {
 
     if ($null -eq $Parameters) { return @() }
 
-    if ($ToolName -eq "editor") {
+    if ($ToolName -in @("editor", "write_to_file", "replace_in_file", "editedExistingFile", "write_file")) {
         if ($Parameters.path) { return @($Parameters.path) }
+        if ($Parameters.target_file) { return @($Parameters.target_file) }
         return @()
     }
 
@@ -60,6 +63,9 @@ function Get-WrittenPaths {
         $matches = [regex]::Matches($patch, '\*\*\*\s+(Add|Update|Delete) File:\s*(.+)')
         return $matches | ForEach-Object { $_.Groups[2].Value.Trim() }
     }
+
+    if ($Parameters.path) { return @($Parameters.path) }
+    if ($Parameters.target_file) { return @($Parameters.target_file) }
 
     return @()
 }

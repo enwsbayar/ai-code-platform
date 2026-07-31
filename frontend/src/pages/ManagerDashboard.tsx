@@ -1,7 +1,7 @@
-import { BellIcon, CheckIcon, ExternalLinkIcon, FolderIcon, LoaderCircleIcon, LogOutIcon, PlusIcon, XIcon } from "lucide-react"
+import { BellIcon, CheckIcon, ExternalLinkIcon, FolderIcon, LoaderCircleIcon, LogOutIcon, PlusIcon, UserPlusIcon, XIcon } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useAuth } from "../context/AuthContext"
-import { api, type PendingPermissionRequest, type Project } from "../lib/api"
+import { api, type PendingPermissionRequest, type Project, type UserItem } from "../lib/api"
 import { openProjectInVSCode } from "../lib/vscode"
 import { AuditPage } from "./AuditPage"
 import { DocumentsPage } from "./DocumentsPage"
@@ -181,6 +181,88 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 	)
 }
 
+function AddMemberModal({
+	project,
+	onClose,
+	onAdded,
+}: {
+	project: Project
+	onClose: () => void
+	onAdded: () => void
+}) {
+	const { user } = useAuth()
+	const [users, setUsers] = useState<UserItem[]>([])
+	const [selectedUserId, setSelectedUserId] = useState<number | "">("")
+	const [isSubmitting, setIsSubmitting] = useState(false)
+	const [error, setError] = useState<string | undefined>(undefined)
+	const [successMsg, setSuccessMsg] = useState<string | undefined>(undefined)
+
+	useEffect(() => {
+		if (user) {
+			api.listUsers(user.token).then(setUsers).catch(console.error)
+		}
+	}, [user])
+
+	const handleAdd = async (e: React.FormEvent) => {
+		e.preventDefault()
+		if (!user || !selectedUserId) return
+		setIsSubmitting(true)
+		setError(undefined)
+		try {
+			await api.addMember(project.id, Number(selectedUserId), user.token)
+			setSuccessMsg("Geliştirici projeye eklendi!")
+			setTimeout(() => {
+				onAdded()
+			}, 800)
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Üye eklenemedi.")
+		} finally {
+			setIsSubmitting(false)
+		}
+	}
+
+	return (
+		<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+			<div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+				<h2 className="text-base font-semibold text-slate-900 mb-1">Projeye Üye Ekle</h2>
+				<p className="text-xs text-slate-500 mb-4">{project.name}</p>
+
+				<form className="flex flex-col gap-4" onSubmit={handleAdd}>
+					<div className="flex flex-col gap-1.5">
+						<label className="text-sm font-medium text-slate-700">Geliştirici Seçin</label>
+						<select
+							className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+							onChange={(e) => setSelectedUserId(e.target.value ? Number(e.target.value) : "")}
+							value={selectedUserId}>
+							<option value="">-- Kullanıcı Seçin --</option>
+							{users.map((u) => (
+								<option key={u.id} value={u.id}>
+									{u.first_name} {u.last_name} ({u.email}) - {u.role_name}
+								</option>
+							))}
+						</select>
+					</div>
+
+					{error && <p className="text-sm text-red-600">{error}</p>}
+					{successMsg && <p className="text-sm text-emerald-600">{successMsg}</p>}
+
+					<div className="flex justify-end gap-2">
+						<button className="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100" onClick={onClose} type="button">
+							İptal
+						</button>
+						<button
+							className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+							disabled={isSubmitting || !selectedUserId}
+							type="submit">
+							{isSubmitting ? "Ekleniyor..." : "Ekle"}
+						</button>
+					</div>
+				</form>
+			</div>
+		</div>
+	)
+}
+
 function ApproveModal({
 	request,
 	onClose,
@@ -337,6 +419,7 @@ export function ManagerDashboard() {
 	const [showNewProject, setShowNewProject] = useState(false)
 	const [showNotifications, setShowNotifications] = useState(false)
 	const [approvingRequest, setApprovingRequest] = useState<PendingPermissionRequest | null>(null)
+	const [addMemberProject, setAddMemberProject] = useState<Project | null>(null)
 	const [activeTab, setActiveTab] = useState<Tab>("projects")
 
 	const loadData = async () => {
@@ -469,13 +552,22 @@ export function ManagerDashboard() {
 												</p>
 											</div>
 										</div>
-										<button
-											className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50"
-											onClick={() => openProjectInVSCode(p.id, user.token)}
-											type="button">
-											<ExternalLinkIcon className="size-3.5" />
-											VS Code'da Aç
-										</button>
+										<div className="flex items-center gap-2">
+											<button
+												className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 border border-slate-200"
+												onClick={() => setAddMemberProject(p)}
+												type="button">
+												<UserPlusIcon className="size-3.5" />
+												Üye Ekle
+											</button>
+											<button
+												className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50"
+												onClick={() => openProjectInVSCode(p.id, user.token)}
+												type="button">
+												<ExternalLinkIcon className="size-3.5" />
+												VS Code'da Aç
+											</button>
+										</div>
 									</div>
 								))}
 							</div>
@@ -491,6 +583,17 @@ export function ManagerDashboard() {
 						setProjects((prev) => [p, ...prev])
 						setShowNewProject(false)
 					}}
+				/>
+			)}
+
+			{addMemberProject && (
+				<AddMemberModal
+					onAdded={() => {
+						setAddMemberProject(null)
+						loadData()
+					}}
+					onClose={() => setAddMemberProject(null)}
+					project={addMemberProject}
 				/>
 			)}
 

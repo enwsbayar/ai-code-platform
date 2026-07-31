@@ -9,6 +9,7 @@ from typing import Optional
 from qdrant_client import QdrantClient
 from qdrant_client.http import models as qmodels
 from qdrant_client.http.exceptions import UnexpectedResponse
+import psycopg2
 from database import get_connection
 from auth import verify_password, create_access_token, hash_password, decode_token
 from email_service import generate_code, send_verification_code
@@ -165,6 +166,11 @@ def login(request: LoginRequest):
             "role_id": user["role_id"]
         })
 
+        # Panel oturumu acik olarak isaretlenir - Cline'in yazma izinleri
+        # (check_permission) buna bakar, bkz. POST /auth/logout.
+        cursor.execute("UPDATE users SET panel_session_active = true WHERE id = %s", (user["id"],))
+        conn.commit()
+
         cursor.execute("SELECT name FROM roles WHERE id = %s", (user["role_id"],))
         role = cursor.fetchone()
 
@@ -177,6 +183,24 @@ def login(request: LoginRequest):
             "last_name": user.get("last_name")
         }
 
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/auth/logout")
+def logout(user: dict = Depends(get_current_user)):
+    # Panel oturumunu kapatir - check_permission bu bayragi gorup Cline'in
+    # o os_username uzerinden yaptigi yazma denemelerini reddeder (Cline'in
+    # kendi 90-gunluk .auth_token'i gecerliligini korur, ama artik ise yaramaz).
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "UPDATE users SET panel_session_active = false WHERE id = %s",
+            (int(user["sub"]),)
+        )
+        conn.commit()
+        return {"message": "Çıkış yapıldı."}
     finally:
         cursor.close()
         conn.close()
@@ -304,6 +328,26 @@ def get_assignable_roles():
         cursor.close()
         conn.close()
 
+@app.get("/users")
+def list_users(user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            """
+            SELECT u.id, u.email, u.first_name, u.last_name, r.name AS role_name
+            FROM users u
+            JOIN roles r ON r.id = u.role_id
+            ORDER BY u.first_name, u.last_name
+            """
+        )
+        return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        conn.close()
+
 @app.get("/projects")
 def list_projects(user: dict = Depends(get_current_user)):
     conn = get_connection()
@@ -375,10 +419,17 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
         container_path = Path(WORKSPACE_ROOT, path_segment).resolve()
         workspace_path = _host_join(HOST_WORKSPACE_ROOT, path_segment)
 
-        cursor.execute(
-            "INSERT INTO projects (name, created_by, workspace_path) VALUES (%s, %s, %s) RETURNING id, name, created_by, created_at, workspace_path",
-            (request.name, int(user["sub"]), workspace_path)
-        )
+        try:
+            cursor.execute(
+                "INSERT INTO projects (name, created_by, workspace_path) VALUES (%s, %s, %s) RETURNING id, name, created_by, created_at, workspace_path",
+                (request.name, int(user["sub"]), workspace_path)
+            )
+        except psycopg2.errors.UniqueViolation:
+            conn.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail=f"'{request.name}' isminde bir proje zaten var."
+            )
         project = cursor.fetchone()
 
         folders = []
@@ -632,11 +683,15 @@ def launch_project(project_id: int, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=500, detail=f"Workspace provizyonu başarısız: {exc}")
 
     ssh_target = f"{os_username}@{SSH_HOST}"
-    # VS Code Remote-SSH URI: host ile yol arasinda "/" zorunlu - eksikse VS Code
-    # host adiyla yolu birbirine yapisik okur (canli testte yakalandi). Windows
-    # uzak yolu icin bu, file:// URI'lerindeki gibi "/C:/Users/..." bicimine benzer.
     remote_path = project["workspace_path"].replace("\\", "/")
-    vscode_uri = f"vscode://vscode-remote/ssh-remote+{ssh_target}/{remote_path}"
+
+    # Tek makine (localhost) durumunda doğrudan yerel VS Code klasör açım URI'si (vscode://file/...) üretilir.
+    # Uzak Linux sunucusu ortamında ise hex-encoded Remote-SSH URI'si kullanılır.
+    if SSH_HOST in ("localhost", "127.0.0.1"):
+        vscode_uri = f"vscode://file/{remote_path}"
+    else:
+        hex_host = ssh_target.encode("utf-8").hex()
+        vscode_uri = f"vscode-remote://ssh-remote+{hex_host}/{remote_path}"
 
     return {
         "vscode_uri": vscode_uri,
@@ -723,12 +778,15 @@ def check_permission(request: PermissionCheckRequest, user: dict = Depends(get_c
 
     try:
         cursor.execute(
-            "SELECT id, role_id FROM users WHERE os_username = %s",
+            "SELECT id, role_id, panel_session_active FROM users WHERE os_username = %s",
             (request.os_username,)
         )
         target_user = cursor.fetchone()
         if not target_user:
             return {"allowed": False, "reason": "os_username eşleşmiyor."}
+
+        if not target_user["panel_session_active"]:
+            return {"allowed": False, "reason": "Panel oturumu kapalı - önce panelden giriş yapın."}
 
         cursor.execute("SELECT id FROM projects WHERE name = %s", (request.project_name,))
         project = cursor.fetchone()

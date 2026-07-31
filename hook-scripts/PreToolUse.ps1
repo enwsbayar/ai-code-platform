@@ -2,11 +2,21 @@
 #
 # Backend'e (POST /internal/permissions/check) yazma izni sorar.
 #
-# Karar C (bkz. faz2.md "2.1 tasarim karari"):
-#   - Proje kokunun DISINA yazma denemesi -> cancel:true (tum gorev durur, nadir/ciddi ihlal)
-#   - Proje ICI ama izinsiz klasore yazma denemesi -> cancel:false + errorMessage
-#     (gorev devam eder; asil engelleme OS ACL'ine - Faz 2.2 - birakilir)
-#   - Backend'e ulasilamazsa -> fail-open, cancel:false (bkz. common.ps1 Invoke-PermissionCheck)
+# GUNCELLEME - Karar C'nin (faz2.md "2.1 tasarim karari") "proje disina yazma
+# = cancel:true" dali KALDIRILDI. Sebep: cline/apps/vscode/src/sdk/hooks-adapter.ts
+# icindeki beforeTool koprusu yalnizca { stop?: boolean; reason?: string } donuyor -
+# TS AgentPlugin'deki gibi tek-cagriyi atlayan bir { skip:true } karsiligi YOK
+# (mapStopControl, cancel:true'yu her zaman stop:true'ya cevirir - "tum gorevi
+# durdur" disinda secenek yok). Canli testte cancel:true tetiklenince Cline
+# oturumu kalici olarak yanit vermez hale geliyor (yeni mesaj/task acilamiyor) -
+# muhtemelen VS Code eklentisinin runtime-stop sonrasi state temizligindeki bir
+# kisitlama/bug. Bu yuzden PreToolUse ARTIK HICBIR ZAMAN cancel:true dondurmuyor;
+# tum yazma engellemesi errorMessage (Cline'a gorunur uyari) + asil duvar olan
+# OS dosya izinlerine (Faz 2.2, provision_user.ps1/.sh) birakiliyor. Bu, faz2.md'nin
+# zaten "hook yalnizca anlasilir hata katmani, OS asil duvar" ilkesini daha da
+# belirleyici hale getiriyor - artik istisnasi da yok.
+#
+# Backend'e ulasilamazsa -> fail-open, cancel:false (bkz. common.ps1 Invoke-PermissionCheck)
 #
 # Input:  { taskId, preToolUse: { toolName, parameters }, workspaceRoots, ... }
 # Output: { cancel, contextModification, errorMessage }
@@ -28,7 +38,8 @@ $workspaceRoot = if ($hookInput.workspaceRoots -and $hookInput.workspaceRoots.Co
     (Get-Location).Path
 }
 
-if ($toolName -ne "editor" -and $toolName -ne "apply_patch") {
+$writeTools = @("editor", "apply_patch", "write_to_file", "replace_in_file", "editedExistingFile", "write_file")
+if ($writeTools -notcontains $toolName) {
     Write-HookOutput -Cancel $false
     exit 0
 }
@@ -46,13 +57,18 @@ $warnings = @()
 foreach ($path in $filePaths) {
     $check = Invoke-PermissionCheck -FilePath $path -Mode "write"
     if ($null -ne $check -and -not $check.allowed) {
+        $blocked = $true
         if (Test-OutsideWorkspace -FilePath $path -WorkspaceRoot $workspaceRoot) {
-            $blocked = $true
-            $warnings += "ENGELLENDI: '$path' proje kokunun disinda, yazma reddedildi."
+            $warnings += "🚫 PROJE DIŞI ERİŞİM ENGELENDİ!`n`n'$path' dosyası proje kök dizininin dışındadır ve güvenlik gereği erişim engellenmiştir."
         } else {
-            $warnings += "UYARI: '$path' icin yazma izniniz yok (rol bazli kural). OS izinleri bu denemeyi ayrica reddedebilir. Paneldeki 'Izin Talep Et' ekranini kullanin."
+            $warnings += "🚫 YETKİSİZ ERİŞİM ENGELİ!`n`n'$path' dosyasına yazma izniniz bulunmamaktadır.`n👉 Bu dosyayı değiştirmek istiyorsanız lütfen Web Panelinden (http://localhost:5173) 'İzin Talebi Oluştur' ekranından yönetici onayı isteyin."
         }
     }
 }
 
-Write-HookOutput -Cancel $blocked -ErrorMessage ($warnings -join "`n")
+if ($blocked) {
+    Write-HookOutput -Cancel $false -ErrorMessage ($warnings -join "`n")
+    exit 0
+}
+
+Write-HookOutput -Cancel $false
