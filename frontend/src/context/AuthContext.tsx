@@ -57,9 +57,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 	}, [])
 
 	const logout = useCallback(() => {
+		// En-iyi-cabayla: backend'e ulasilamasa bile client-side cikis engellenmez.
+		// Backend cagrisi panel_session_active'i false yapar - Cline'in workspace'e
+		// gomulu .auth_token'i gecerliligini korur ama check_permission artik bu
+		// kullaniciya ait tum yazma denemelerini reddeder (bkz. backend/main.py).
+		if (user) {
+			api.logout(user.token).catch(() => {})
+		}
 		localStorage.removeItem(STORAGE_KEY)
 		setUser(null)
-	}, [])
+	}, [user])
 
 	const value = useMemo(() => ({ user, isLoading, error, login, logout }), [user, isLoading, error, login, logout])
 

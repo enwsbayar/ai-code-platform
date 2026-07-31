@@ -114,9 +114,19 @@ export interface AssignableRole {
 	name: string
 }
 
+export interface UserItem {
+	id: number
+	email: string
+	first_name: string
+	last_name: string
+	role_name: string
+}
+
 export const api = {
 	login: (username: string, password: string) =>
 		request<LoginResponse>("/auth/login", { method: "POST", body: JSON.stringify({ username, password }) }),
+
+	logout: (token: string) => request<{ message: string }>("/auth/logout", { method: "POST" }, token),
 
 	requestCode: (email: string) =>
 		request<{ message: string; role_name: string }>("/auth/request-code", {
@@ -131,6 +141,15 @@ export const api = {
 		}),
 
 	assignableRoles: () => request<AssignableRole[]>("/roles/assignable"),
+
+	listUsers: (token: string) => request<UserItem[]>("/users", {}, token),
+
+	addMember: (projectId: number, userId: number, token: string) =>
+		request<{ message?: string }>(
+			`/projects/${projectId}/members`,
+			{ method: "POST", body: JSON.stringify({ user_id: userId }) },
+			token,
+		),
 
 	listProjects: (token: string) => request<Project[]>("/projects", {}, token),
 

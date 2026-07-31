@@ -21,7 +21,10 @@ $parameters = $hookInput.postToolUse.parameters
 $success = $hookInput.postToolUse.success
 $durationMs = $hookInput.postToolUse.executionTimeMs
 
-if ($toolName -ne "editor" -and $toolName -ne "apply_patch") {
+# PreToolUse/common.ps1 ile ayni liste - orada engellenen bir yazma turu burada
+# audit'ten kacmasin diye (bkz. common.ps1 Get-WrittenPaths yorumu).
+$writeTools = @("editor", "apply_patch", "write_to_file", "replace_in_file", "editedExistingFile", "write_file")
+if ($writeTools -notcontains $toolName) {
     Write-HookOutput -Cancel $false
     exit 0
 }

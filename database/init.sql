@@ -96,3 +96,10 @@ CREATE TABLE ai_audit_log (
 );
 CREATE INDEX idx_audit_user_ts ON ai_audit_log (user_id, ts DESC);
 CREATE INDEX idx_audit_project_ts ON ai_audit_log (project_id, ts DESC);
+
+-- Panel oturumu <-> Cline yazma izni bagi: panelden cikis yapan bir kullanicinin
+-- workspace'ine gomulu .auth_token hala gecerli (90 gunluk, panel oturumundan
+-- bagimsiz) ama check_permission artik bu bayragi da kontrol ediyor - panel
+-- oturumu kapaliyken Cline'in yazma denemeleri reddedilir (bkz. backend/main.py
+-- login/logout/check_permission).
+ALTER TABLE users ADD COLUMN panel_session_active BOOLEAN NOT NULL DEFAULT false;

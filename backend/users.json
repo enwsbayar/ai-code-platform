@@ -5,7 +5,8 @@
     "last_name": "Smith",
     "title": "Team Lead",
     "department": "Engineering",
-    "role": "manager"
+    "role": "manager",
+    "os_username": "BAYO"
   },
   {
     "email": "user01@example.com",
