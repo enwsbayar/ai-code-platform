@@ -12,6 +12,7 @@ from qdrant_client.http.exceptions import UnexpectedResponse
 from database import get_connection
 from auth import verify_password, create_access_token, hash_password, decode_token
 from email_service import generate_code, send_verification_code
+from project_organizer import organize_project
 
 SELF_ASSIGNABLE_ROLES = {"frontend", "backend"}
 CODE_EXPIRY_MINUTES = 10
@@ -79,6 +80,7 @@ class RequestCodeRequest(BaseModel):
 
 class CreateProjectRequest(BaseModel):
     name: str
+    source_path: Optional[str] = None  # WORKSPACE_ROOT'a goreli, zaten var olan bir klasor (Yapilacaklar 2)
 
 class CreatePermissionRequest(BaseModel):
     project_id: int
@@ -345,13 +347,33 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
     cursor = conn.cursor()
 
     try:
+        # source_path verildiyse (mevcut klasoru ice aktarma - Yapilacaklar 2): fiziksel
+        # yol request.name'den degil source_path'ten turer, boylece manager panelde
+        # gorunecek adi (name) ile workspace'teki gercek klasor adini (source_path)
+        # ayirabilir. source_path WORKSPACE_ROOT'a goreli, mutlak host yolu DEGIL -
+        # bu surec (backend) o yollara zaten erisemez (bkz. _host_join docstring'i).
+        path_segment = request.source_path if request.source_path else request.name
+
+        organize_result = None
+        if request.source_path:
+            candidate = Path(WORKSPACE_ROOT, request.source_path).resolve()
+            if not candidate.is_dir():
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"'{request.source_path}' klasoru workspace icinde bulunamadi.",
+                )
+            # Klasor zaten FRONTEND/BACKEND yapisinda degilse kural-tabanli olarak dagit
+            # (Yapilacaklar 3) - DB kayitlarindan once, boylece fiziksel yapi ile
+            # asagida olusturulacak project_folders/role_file_patterns satirlari tutarli olur.
+            organize_result = organize_project(candidate)
+
         # container_path: bu surecin kendi dosya sistemi gorunumunde (mkdir icin).
         # workspace_path (DB'ye yazilan, host-native): ingestion/pipeline.py'deki
         # index_root, RAG bare-host sureci ve Remote-SSH URI'siyle birebir eslesmesi
         # gereken yol - aksi halde RAG filtresi sessizce bos sonuc doner (Faz 1) ya da
         # launch URI'si yanlis yola baglanir (Faz 3).
-        container_path = Path(WORKSPACE_ROOT, request.name).resolve()
-        workspace_path = _host_join(HOST_WORKSPACE_ROOT, request.name)
+        container_path = Path(WORKSPACE_ROOT, path_segment).resolve()
+        workspace_path = _host_join(HOST_WORKSPACE_ROOT, path_segment)
 
         cursor.execute(
             "INSERT INTO projects (name, created_by, workspace_path) VALUES (%s, %s, %s) RETURNING id, name, created_by, created_at, workspace_path",
@@ -397,7 +419,10 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
         except OSError:
             pass
 
-        return {**project, "folders": folders}
+        response = {**project, "folders": folders}
+        if organize_result is not None:
+            response["organize_result"] = organize_result
+        return response
 
     finally:
         cursor.close()

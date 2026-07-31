@@ -23,22 +23,31 @@ const DURATION_LABELS: Record<Duration, string> = {
 	custom: "Özel tarih seç",
 }
 
+type ProjectMode = "new" | "import"
+
 function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: (p: Project) => void }) {
 	const { user } = useAuth()
+	const [mode, setMode] = useState<ProjectMode>("new")
 	const [name, setName] = useState("")
+	const [sourcePath, setSourcePath] = useState("")
 	const [isSubmitting, setIsSubmitting] = useState(false)
 	const [error, setError] = useState<string | undefined>(undefined)
+	const [createdProject, setCreatedProject] = useState<Project | null>(null)
 
 	const handleSubmit = async (e: React.FormEvent) => {
 		e.preventDefault()
-		if (!name.trim() || !user) {
+		if (!name.trim() || !user || (mode === "import" && !sourcePath.trim())) {
 			return
 		}
 		setIsSubmitting(true)
 		setError(undefined)
 		try {
-			const project = await api.createProject(name.trim(), user.token)
-			onCreated(project)
+			const project = await api.createProject(name.trim(), user.token, mode === "import" ? sourcePath.trim() : undefined)
+			if (project.organize_result && project.organize_result.status === "organized") {
+				setCreatedProject(project)
+			} else {
+				onCreated(project)
+			}
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Proje oluşturulamadı.")
 		} finally {
@@ -46,10 +55,72 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 		}
 	}
 
+	if (createdProject) {
+		const result = createdProject.organize_result!
+		return (
+			<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+				<div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+					<h2 className="text-base font-semibold text-slate-900 mb-3">Klasör Organize Edildi</h2>
+					<div className="flex flex-col gap-2 text-sm text-slate-600 mb-4 max-h-64 overflow-y-auto">
+						{result.moved.length > 0 && (
+							<div>
+								<p className="font-medium text-slate-700">Taşınanlar:</p>
+								<ul className="list-disc list-inside">
+									{result.moved.map((m) => (
+										<li key={m.name}>
+											{m.name} → {m.to}
+										</li>
+									))}
+								</ul>
+							</div>
+						)}
+						{result.unclassified.length > 0 && (
+							<div>
+								<p className="font-medium text-amber-700">Sınıflandırılamadı (elle taşınmalı):</p>
+								<ul className="list-disc list-inside text-amber-700">
+									{result.unclassified.map((name) => (
+										<li key={name}>{name}</li>
+									))}
+								</ul>
+							</div>
+						)}
+						{result.moved.length === 0 && result.unclassified.length === 0 && (
+							<p>Klasörde ayrıştırılacak bir içerik bulunamadı.</p>
+						)}
+					</div>
+					<div className="flex justify-end">
+						<button
+							className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
+							onClick={() => onCreated(createdProject)}
+							type="button">
+							Tamam
+						</button>
+					</div>
+				</div>
+			</div>
+		)
+	}
+
 	return (
 		<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
 			<div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
 				<h2 className="text-base font-semibold text-slate-900 mb-4">Yeni Proje Oluştur</h2>
+
+				<div className="mb-4 flex rounded-lg bg-slate-100 p-1 text-sm">
+					<button
+						className={`flex-1 rounded-md py-1.5 font-medium transition-colors ${mode === "new" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}
+						onClick={() => setMode("new")}
+						type="button">
+						Yeni Proje
+					</button>
+					<button
+						className={`flex-1 rounded-md py-1.5 font-medium transition-colors ${mode === "import" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"}`}
+						onClick={() => setMode("import")}
+						type="button">
+						Mevcut Klasörü İçe Aktar
+					</button>
+				</div>
+
 				<form className="flex flex-col gap-4" onSubmit={handleSubmit}>
 					<div className="flex flex-col gap-1.5">
 						<label className="text-sm font-medium text-slate-700" htmlFor="project-name">
@@ -64,8 +135,29 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 							type="text"
 							value={name}
 						/>
-						<p className="text-xs text-slate-400">FRONTEND/ ve BACKEND/ klasörleri otomatik oluşturulacak.</p>
 					</div>
+
+					{mode === "new" ? (
+						<p className="text-xs text-slate-400">FRONTEND/ ve BACKEND/ klasörleri otomatik oluşturulacak.</p>
+					) : (
+						<div className="flex flex-col gap-1.5">
+							<label className="text-sm font-medium text-slate-700" htmlFor="source-path">
+								Workspace içindeki klasör adı
+							</label>
+							<input
+								className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+								id="source-path"
+								onChange={(e) => setSourcePath(e.target.value)}
+								placeholder="ör. eski-proje"
+								type="text"
+								value={sourcePath}
+							/>
+							<p className="text-xs text-slate-400">
+								Sunucudaki workspace kökünde zaten var olan bir klasörün adı — mutlak yol değil. Klasör henüz
+								FRONTEND/BACKEND şeklinde düzenlenmemişse otomatik organizasyon devreye girer.
+							</p>
+						</div>
+					)}
 
 					{error && <p className="text-sm text-red-600">{error}</p>}
 
@@ -78,9 +170,9 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 						</button>
 						<button
 							className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-							disabled={isSubmitting || !name.trim()}
+							disabled={isSubmitting || !name.trim() || (mode === "import" && !sourcePath.trim())}
 							type="submit">
-							{isSubmitting ? "Oluşturuluyor..." : "Oluştur"}
+							{isSubmitting ? "Oluşturuluyor..." : mode === "import" ? "İçe Aktar" : "Oluştur"}
 						</button>
 					</div>
 				</form>
