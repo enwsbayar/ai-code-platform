@@ -1,12 +1,10 @@
-const WORKSPACE_PATH = import.meta.env.VITE_WORKSPACE_PATH as string | undefined
+import { api } from "./api"
 
-export function openProjectInVSCode(projectName: string) {
-	if (!WORKSPACE_PATH) {
-		alert(
-			"VITE_WORKSPACE_PATH ayarlanmamış. frontend/.env dosyasına kendi bilgisayarınızdaki workspace yolunu ekleyin (bkz. .env.example).",
-		)
-		return
+export async function openProjectInVSCode(projectId: number, token: string) {
+	try {
+		const { vscode_uri } = await api.launchProject(projectId, token)
+		window.location.href = vscode_uri
+	} catch (err) {
+		alert(err instanceof Error ? err.message : "Proje açılamadı.")
 	}
-	const normalized = `${WORKSPACE_PATH}\\${projectName}`.replace(/\\/g, "/")
-	window.location.href = `vscode://file/${normalized}`
 }

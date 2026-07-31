@@ -194,6 +194,10 @@ export function DeveloperDashboard() {
 
 	const pendingCount = myRequests.filter((r) => r.status === "pending").length
 
+	if (!user) {
+		return null
+	}
+
 	return (
 		<div className="min-h-screen bg-slate-100">
 			<header className="flex items-center justify-between border-b border-slate-200 bg-white px-6 py-4">
@@ -260,7 +264,7 @@ export function DeveloperDashboard() {
 									</div>
 									<button
 										className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50"
-										onClick={() => openProjectInVSCode(p.name)}
+										onClick={() => openProjectInVSCode(p.id, user.token)}
 										type="button">
 										<ExternalLinkIcon className="size-3.5" />
 										VS Code'da Aç

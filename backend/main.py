@@ -1,0 +1,789 @@
+import os
+import json
+from datetime import datetime, timedelta
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from fastapi import FastAPI, HTTPException, Header, Depends
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from typing import Optional
+from qdrant_client import QdrantClient
+from qdrant_client.http import models as qmodels
+from qdrant_client.http.exceptions import UnexpectedResponse
+from database import get_connection
+from auth import verify_password, create_access_token, hash_password, decode_token
+from email_service import generate_code, send_verification_code
+
+SELF_ASSIGNABLE_ROLES = {"frontend", "backend"}
+CODE_EXPIRY_MINUTES = 10
+# Container-ici yol (bu surecin kendi os.makedirs() cagrilari icin - backend genelde
+# docker-compose icinde calisiyor, WORKSPACE_ROOT orada "/workspace" olarak eziliyor).
+WORKSPACE_ROOT = os.getenv("WORKSPACE_ROOT", "./workspace")
+# Host-native yol (DB'ye workspace_path olarak yazilan - RAG bare-host sureci ve
+# Remote-SSH URI'si bunu kullanir; docker-compose'un ./workspace:/workspace mount'u
+# sayesinde WORKSPACE_ROOT ile fiziksel olarak ayni dizin, farkli string temsili).
+# Ayarlanmamissa WORKSPACE_ROOT'a duser (container'siz/dev kurulumunda ikisi zaten ayni).
+HOST_WORKSPACE_ROOT = os.getenv("HOST_WORKSPACE_ROOT", WORKSPACE_ROOT)
+SSH_HOST = os.getenv("SSH_HOST")
+DURATION_DAYS = {"1_day": 1, "1_week": 7, "1_month": 30}
+
+# GET /rag/status icin - Faz 1 Stage C'nin "backend Qdrant'a hic dokunmuyor" ayrimini
+# kasitli olarak bozan ilk endpoint (bkz. faz3.md 3.3). rag-platform/config.py'deki
+# CODE_COLLECTION/DOC_COLLECTION/ALL_DOC_SOURCE_TYPES/CODEBASE_SOURCE_TYPE ile
+# senkron tutulmali - backend bare-host rag-platform sürecini import etmiyor
+# (ayrı deployment yüzeyleri), bu yüzden burada bilerek kopyalandı.
+QDRANT_HOST = os.getenv("QDRANT_HOST", "localhost")
+QDRANT_PORT = int(os.getenv("QDRANT_PORT", "6333"))
+CODE_COLLECTION = "code_chunks"
+DOC_COLLECTION = "doc_chunks"
+CODEBASE_SOURCE_TYPE = "codebase"
+DOC_SOURCE_TYPES = ("coding_standard", "adr", "security_rule", "api_standard", "naming_rule", "project_document")
+
+
+def _host_join(root: str, name: str) -> str:
+    """HOST_WORKSPACE_ROOT + proje adini birlestirir - Path(...).resolve() KULLANMAZ.
+
+    Bu surec (backend) genelde Linux tabanli bir Docker container'inda calisiyor,
+    ama HOST_WORKSPACE_ROOT baska bir isletim sistemine (orn. Windows sunucu) ait
+    olabilir. Path.resolve() her zaman CALISTIGI surecin OS kurallarini kullanir -
+    container icinde bir Windows yolunu (C:\\...) resolve etmeye calismak, onu
+    goreli bir POSIX yolu sanip container'in kendi cwd'sine gore cozer ve yolu
+    bozar (bkz. faz3.md "workspace_path'in uc baglamda tutarsizligi" - bu, o
+    sorunun canli entegrasyonda ilk kez yakalanan somut bir alt-hatasi).
+    """
+    if "\\" in root or (len(root) > 1 and root[1] == ":"):
+        return str(PureWindowsPath(root) / name)
+    return str(PurePosixPath(root) / name)
+
+app = FastAPI()
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+class SetPasswordRequest(BaseModel):
+    email: str
+    password: str
+    code: str
+    role: Optional[str] = None
+
+class RequestCodeRequest(BaseModel):
+    email: str
+
+class CreateProjectRequest(BaseModel):
+    name: str
+
+class CreatePermissionRequest(BaseModel):
+    project_id: int
+    file_path: str
+    note: Optional[str] = None
+
+class ApprovePermissionRequest(BaseModel):
+    duration: str  # "1_day" | "1_week" | "1_month" | "custom"
+    custom_date: Optional[str] = None  # ISO date (YYYY-MM-DD), sadece duration == "custom" iken
+
+class AddProjectMemberRequest(BaseModel):
+    user_id: int
+
+class PermissionCheckRequest(BaseModel):
+    os_username: str
+    project_name: str
+    file_path: str
+    mode: str  # "read" | "write"
+
+class AuditEventRequest(BaseModel):
+    user_id: Optional[int] = None
+    project_id: Optional[int] = None
+    project_name: Optional[str] = None  # verilirse ve project_id verilmemisse buradan cozulur
+    event_type: str
+    tool_name: Optional[str] = None
+    file_path: Optional[str] = None
+    query_text: Optional[str] = None
+    result: Optional[str] = None
+    detail: Optional[dict] = None
+    latency_ms: Optional[float] = None
+
+def get_current_user(authorization: Optional[str] = Header(None)) -> dict:
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Yetkilendirme gerekli.")
+
+    payload = decode_token(authorization.removeprefix("Bearer "))
+    if not payload:
+        raise HTTPException(status_code=401, detail="Geçersiz veya süresi dolmuş oturum.")
+
+    return payload
+
+def require_manager(user: dict = Depends(get_current_user)) -> dict:
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT name FROM roles WHERE id = %s", (user["role_id"],))
+        role = cursor.fetchone()
+        if not role or role["name"] != "manager":
+            raise HTTPException(status_code=403, detail="Bu işlem için manager yetkisi gerekiyor.")
+        return user
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/auth/login")
+def login(request: LoginRequest):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            "SELECT id, email, password_hash, role_id, is_password_set, first_name, last_name FROM users WHERE email = %s",
+            (request.username,)
+        )
+        user = cursor.fetchone()
+
+        if not user:
+            raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı.")
+
+        if not user["is_password_set"]:
+            # Henüz şifresi olmayan bir hesabı normal girişte "yok" gibi göstererek
+            # hangi hesapların beklemede olduğunu dışarıya sızdırmıyoruz.
+            # Şifre belirlemek için ayrı "Şifre Oluştur" akışı kullanılmalı.
+            raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı.")
+
+        if not verify_password(request.password, user["password_hash"]):
+            raise HTTPException(status_code=401, detail="Şifre hatalı.")
+
+        token = create_access_token({
+            "sub": str(user["id"]),
+            "email": user["email"],
+            "role_id": user["role_id"]
+        })
+
+        cursor.execute("SELECT name FROM roles WHERE id = %s", (user["role_id"],))
+        role = cursor.fetchone()
+
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "role_id": user["role_id"],
+            "role_name": role["name"] if role else None,
+            "first_name": user.get("first_name"),
+            "last_name": user.get("last_name")
+        }
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/auth/request-code")
+def request_code(request: RequestCodeRequest):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            """
+            SELECT u.id, r.name AS role_name
+            FROM users u JOIN roles r ON r.id = u.role_id
+            WHERE u.email = %s
+            """,
+            (request.email,)
+        )
+        user = cursor.fetchone()
+
+        if not user:
+            raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+
+        code = generate_code()
+        expires_at = datetime.utcnow() + timedelta(minutes=CODE_EXPIRY_MINUTES)
+
+        cursor.execute(
+            "INSERT INTO password_reset_codes (email, code, expires_at) VALUES (%s, %s, %s)",
+            (request.email, code, expires_at)
+        )
+        conn.commit()
+
+        try:
+            send_verification_code(request.email, code)
+        except Exception:
+            raise HTTPException(status_code=502, detail="Doğrulama kodu gönderilemedi. Lütfen tekrar deneyin.")
+
+        return {"message": "Doğrulama kodu e-postanıza gönderildi.", "role_name": user["role_name"]}
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/auth/set-password")
+def set_password(request: SetPasswordRequest):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            """
+            SELECT u.id, r.name AS role_name
+            FROM users u JOIN roles r ON r.id = u.role_id
+            WHERE u.email = %s
+            """,
+            (request.email,)
+        )
+        user = cursor.fetchone()
+
+        if not user:
+            raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+
+        if request.role is not None and user["role_name"] == "manager":
+            # Mevcut rolü zaten manager olan bir hesabın rolü bu uçtan asla değiştirilemez.
+            raise HTTPException(status_code=400, detail="Bu hesabın rolü değiştirilemez.")
+
+        cursor.execute(
+            """
+            SELECT id FROM password_reset_codes
+            WHERE email = %s AND code = %s AND used = false AND expires_at > NOW()
+            ORDER BY created_at DESC LIMIT 1
+            """,
+            (request.email, request.code)
+        )
+        valid_code = cursor.fetchone()
+
+        if not valid_code:
+            raise HTTPException(status_code=400, detail="Kod hatalı veya süresi dolmuş.")
+
+        cursor.execute("UPDATE password_reset_codes SET used = true WHERE id = %s", (valid_code["id"],))
+
+        hashed = hash_password(request.password)
+
+        if request.role is not None:
+            if request.role not in SELF_ASSIGNABLE_ROLES:
+                raise HTTPException(status_code=400, detail="Geçersiz rol seçimi.")
+
+            cursor.execute("SELECT id FROM roles WHERE name = %s", (request.role,))
+            role = cursor.fetchone()
+            if not role:
+                raise HTTPException(status_code=400, detail="Geçersiz rol seçimi.")
+
+            cursor.execute(
+                "UPDATE users SET password_hash = %s, is_password_set = true, role_id = %s WHERE email = %s",
+                (hashed, role["id"], request.email)
+            )
+        else:
+            cursor.execute(
+                "UPDATE users SET password_hash = %s, is_password_set = true WHERE email = %s",
+                (hashed, request.email)
+            )
+
+        conn.commit()
+
+        return {"message": "Şifre başarıyla belirlendi."}
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.get("/roles/assignable")
+def get_assignable_roles():
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            "SELECT id, name FROM roles WHERE name = ANY(%s) ORDER BY name",
+            (list(SELF_ASSIGNABLE_ROLES),)
+        )
+        roles = cursor.fetchall()
+        return roles
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.get("/projects")
+def list_projects(user: dict = Depends(get_current_user)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("SELECT name FROM roles WHERE id = %s", (user["role_id"],))
+        role = cursor.fetchone()
+        is_manager = bool(role) and role["name"] == "manager"
+
+        base_query = """
+            SELECT p.id, p.name, p.created_by, p.created_at, p.workspace_path,
+                   COALESCE(json_agg(
+                       json_build_object('id', f.id, 'folder_name', f.folder_name, 'folder_path', f.folder_path)
+                   ) FILTER (WHERE f.id IS NOT NULL), '[]') AS folders
+            FROM projects p
+            LEFT JOIN project_folders f ON f.project_id = p.id
+        """
+
+        if is_manager:
+            cursor.execute(
+                base_query + " GROUP BY p.id ORDER BY p.created_at DESC"
+            )
+        else:
+            cursor.execute(
+                base_query
+                + " JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = %s"
+                + " GROUP BY p.id ORDER BY p.created_at DESC",
+                (int(user["sub"]),)
+            )
+
+        return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/projects")
+def create_project(request: CreateProjectRequest, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        # container_path: bu surecin kendi dosya sistemi gorunumunde (mkdir icin).
+        # workspace_path (DB'ye yazilan, host-native): ingestion/pipeline.py'deki
+        # index_root, RAG bare-host sureci ve Remote-SSH URI'siyle birebir eslesmesi
+        # gereken yol - aksi halde RAG filtresi sessizce bos sonuc doner (Faz 1) ya da
+        # launch URI'si yanlis yola baglanir (Faz 3).
+        container_path = Path(WORKSPACE_ROOT, request.name).resolve()
+        workspace_path = _host_join(HOST_WORKSPACE_ROOT, request.name)
+
+        cursor.execute(
+            "INSERT INTO projects (name, created_by, workspace_path) VALUES (%s, %s, %s) RETURNING id, name, created_by, created_at, workspace_path",
+            (request.name, int(user["sub"]), workspace_path)
+        )
+        project = cursor.fetchone()
+
+        folders = []
+        for folder_name in ("FRONTEND", "BACKEND"):
+            folder_path = f"{folder_name}/"
+            cursor.execute(
+                "INSERT INTO project_folders (project_id, folder_name, folder_path) VALUES (%s, %s, %s) RETURNING id, folder_name, folder_path",
+                (project["id"], folder_name, folder_path)
+            )
+            folders.append(cursor.fetchone())
+
+        cursor.execute("SELECT id, name FROM roles")
+        roles_by_name = {r["name"]: r["id"] for r in cursor.fetchall()}
+
+        role_patterns = []
+        if "frontend" in roles_by_name:
+            role_patterns.append((roles_by_name["frontend"], "FRONTEND/", True, True))
+            role_patterns.append((roles_by_name["frontend"], "BACKEND/", True, False))
+        if "backend" in roles_by_name:
+            role_patterns.append((roles_by_name["backend"], "BACKEND/", True, True))
+            role_patterns.append((roles_by_name["backend"], "FRONTEND/", True, False))
+        if "manager" in roles_by_name:
+            role_patterns.append((roles_by_name["manager"], "*", True, True))
+
+        for role_id, folder_path, can_read, can_write in role_patterns:
+            cursor.execute(
+                "INSERT INTO role_file_patterns (role_id, project_id, folder_path, can_read, can_write) VALUES (%s, %s, %s, %s, %s)",
+                (role_id, project["id"], folder_path, can_read, can_write)
+            )
+
+        conn.commit()
+
+        # Fiziksel klasörleri de oluştur (best-effort; DB kaydı asıl kaynak).
+        # container_path kullanılır — bu sürecin kendi dosya sistemi görünümü.
+        try:
+            os.makedirs(os.path.join(container_path, "FRONTEND"), exist_ok=True)
+            os.makedirs(os.path.join(container_path, "BACKEND"), exist_ok=True)
+        except OSError:
+            pass
+
+        return {**project, "folders": folders}
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.get("/permission-requests/mine")
+def list_my_permission_requests(user: dict = Depends(get_current_user)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            """
+            SELECT pr.id, pr.project_id, p.name AS project_name, pr.file_path, pr.note,
+                   pr.status, pr.reviewed_at, pr.expires_at, pr.created_at
+            FROM permission_requests pr
+            JOIN projects p ON p.id = pr.project_id
+            WHERE pr.requested_by = %s ORDER BY pr.created_at DESC
+            """,
+            (int(user["sub"]),)
+        )
+        return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.get("/permission-requests/pending")
+def list_pending_permission_requests(user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            """
+            SELECT pr.id, pr.project_id, p.name AS project_name, pr.file_path, pr.note, pr.created_at,
+                   u.id AS requested_by_id, u.first_name, u.last_name, u.email
+            FROM permission_requests pr
+            JOIN users u ON u.id = pr.requested_by
+            JOIN projects p ON p.id = pr.project_id
+            WHERE pr.status = 'pending'
+            ORDER BY pr.created_at ASC
+            """
+        )
+        return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/permission-requests")
+def create_permission_request(request: CreatePermissionRequest, user: dict = Depends(get_current_user)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            "INSERT INTO permission_requests (project_id, requested_by, file_path, note) VALUES (%s, %s, %s, %s) RETURNING id",
+            (request.project_id, int(user["sub"]), request.file_path, request.note)
+        )
+        conn.commit()
+        return cursor.fetchone()
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/permission-requests/{request_id}/approve")
+def approve_permission_request(request_id: int, request: ApprovePermissionRequest, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        if request.duration == "custom":
+            if not request.custom_date:
+                raise HTTPException(status_code=400, detail="Özel tarih belirtilmedi.")
+            expires_at = datetime.fromisoformat(request.custom_date)
+        elif request.duration in DURATION_DAYS:
+            expires_at = datetime.utcnow() + timedelta(days=DURATION_DAYS[request.duration])
+        else:
+            raise HTTPException(status_code=400, detail="Geçersiz süre seçimi.")
+
+        cursor.execute(
+            """
+            UPDATE permission_requests
+            SET status = 'approved', reviewed_by = %s, reviewed_at = NOW(), expires_at = %s
+            WHERE id = %s AND status = 'pending'
+            RETURNING id
+            """,
+            (int(user["sub"]), expires_at, request_id)
+        )
+        updated = cursor.fetchone()
+        if not updated:
+            raise HTTPException(status_code=404, detail="Talep bulunamadı ya da zaten işleme alınmış.")
+
+        conn.commit()
+        return {"message": "Erişim izni verildi."}
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/permission-requests/{request_id}/reject")
+def reject_permission_request(request_id: int, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            """
+            UPDATE permission_requests
+            SET status = 'rejected', reviewed_by = %s, reviewed_at = NOW()
+            WHERE id = %s AND status = 'pending'
+            RETURNING id
+            """,
+            (int(user["sub"]), request_id)
+        )
+        updated = cursor.fetchone()
+        if not updated:
+            raise HTTPException(status_code=404, detail="Talep bulunamadı ya da zaten işleme alınmış.")
+
+        conn.commit()
+        return {"message": "Talep reddedildi."}
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/projects/{project_id}/members")
+def add_project_member(project_id: int, request: AddProjectMemberRequest, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        cursor.execute("SELECT id FROM users WHERE id = %s", (request.user_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+
+        cursor.execute(
+            """
+            INSERT INTO project_members (project_id, user_id) VALUES (%s, %s)
+            ON CONFLICT (project_id, user_id) DO NOTHING
+            RETURNING project_id, user_id, assigned_at
+            """,
+            (project_id, request.user_id)
+        )
+        member = cursor.fetchone()
+        conn.commit()
+
+        return member or {"message": "Kullanıcı zaten proje üyesi."}
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.get("/projects/{project_id}/launch")
+def launch_project(project_id: int, user: dict = Depends(get_current_user)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("SELECT name FROM roles WHERE id = %s", (user["role_id"],))
+        role = cursor.fetchone()
+        is_manager = bool(role) and role["name"] == "manager"
+
+        cursor.execute("SELECT id, name, workspace_path FROM projects WHERE id = %s", (project_id,))
+        project = cursor.fetchone()
+        if not project:
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+        if not project["workspace_path"]:
+            raise HTTPException(status_code=409, detail="Bu proje için workspace_path ayarlanmamış.")
+
+        if not is_manager:
+            cursor.execute(
+                "SELECT 1 FROM project_members WHERE project_id = %s AND user_id = %s",
+                (project_id, int(user["sub"]))
+            )
+            if not cursor.fetchone():
+                raise HTTPException(status_code=403, detail="Bu projenin üyesi değilsiniz.")
+
+        cursor.execute("SELECT os_username FROM users WHERE id = %s", (int(user["sub"]),))
+        os_username = cursor.fetchone()["os_username"]
+        if not os_username:
+            raise HTTPException(
+                status_code=409,
+                detail="SSH erişiminiz henüz kurulmadı. Yöneticinize bildirin."
+            )
+
+        if not SSH_HOST:
+            raise HTTPException(
+                status_code=500,
+                detail="Sunucu SSH_HOST yapılandırılmamış (backend .env / docker-compose)."
+            )
+
+    finally:
+        cursor.close()
+        conn.close()
+
+    from provisioning import provision_workspace
+    try:
+        provision_workspace(project_id, int(user["sub"]))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Workspace provizyonu başarısız: {exc}")
+
+    ssh_target = f"{os_username}@{SSH_HOST}"
+    # VS Code Remote-SSH URI: host ile yol arasinda "/" zorunlu - eksikse VS Code
+    # host adiyla yolu birbirine yapisik okur (canli testte yakalandi). Windows
+    # uzak yolu icin bu, file:// URI'lerindeki gibi "/C:/Users/..." bicimine benzer.
+    remote_path = project["workspace_path"].replace("\\", "/")
+    vscode_uri = f"vscode://vscode-remote/ssh-remote+{ssh_target}/{remote_path}"
+
+    return {
+        "vscode_uri": vscode_uri,
+        "ssh_host": SSH_HOST,
+        "ssh_user": os_username,
+        "remote_path": project["workspace_path"],
+    }
+
+@app.get("/audit")
+def get_audit_log(
+    user_id: Optional[int] = None,
+    project_id: Optional[int] = None,
+    limit: int = 100,
+    _: dict = Depends(require_manager)
+):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        conditions = []
+        params = []
+        if user_id is not None:
+            conditions.append("user_id = %s")
+            params.append(user_id)
+        if project_id is not None:
+            conditions.append("project_id = %s")
+            params.append(project_id)
+
+        where_clause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        params.append(min(limit, 1000))
+
+        cursor.execute(
+            f"SELECT * FROM ai_audit_log {where_clause} ORDER BY ts DESC LIMIT %s",
+            params
+        )
+        return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.get("/rag/status")
+def get_rag_status(_: dict = Depends(require_manager)):
+    try:
+        client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Qdrant'a bağlanılamadı: {exc}")
+
+    def count(collection: str, source_type: str) -> int:
+        try:
+            result = client.count(
+                collection_name=collection,
+                count_filter=qmodels.Filter(
+                    must=[qmodels.FieldCondition(key="source_type", match=qmodels.MatchValue(value=source_type))]
+                ),
+                exact=True,
+            )
+            return result.count
+        except UnexpectedResponse:
+            # Koleksiyon henuz olusturulmamis olabilir (ilk indeksleme yapilmadan once) -
+            # bu beklenen/zararsiz bir durum, sessizce 0 donuyoruz.
+            return 0
+        except Exception as exc:
+            # Baglanti hatasi gibi gercek sorunlari sessizce yutma (canli entegrasyon
+            # testinde QDRANT_HOST yanlis oldugunda tam da bu oldu ve fark edilmesi
+            # gecikti) - loglayip yine de 0 don, tek bir source_type'in hatasi
+            # butun /rag/status cevabini dusurmesin.
+            print(f"[rag/status] {collection}/{source_type} count basarisiz: {exc}")
+            return 0
+
+    collections = [{"source_type": CODEBASE_SOURCE_TYPE, "chunk_count": count(CODE_COLLECTION, CODEBASE_SOURCE_TYPE)}]
+    for source_type in DOC_SOURCE_TYPES:
+        collections.append({"source_type": source_type, "chunk_count": count(DOC_COLLECTION, source_type)})
+
+    return {"collections": collections}
+
+# Not: bu uçların gerçek çağrıcısı artık Faz 2'nin hook script'leri (bkz.
+# hook-scripts/PreToolUse.*, backend/provisioning.py) - mevcut JWT (get_current_user)
+# ile korunuyor, provisioning.py'nin mint ettiği 90 günlük uzun ömürlü token'la çağrılıyor.
+@app.post("/internal/permissions/check")
+def check_permission(request: PermissionCheckRequest, user: dict = Depends(get_current_user)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            "SELECT id, role_id FROM users WHERE os_username = %s",
+            (request.os_username,)
+        )
+        target_user = cursor.fetchone()
+        if not target_user:
+            return {"allowed": False, "reason": "os_username eşleşmiyor."}
+
+        cursor.execute("SELECT id FROM projects WHERE name = %s", (request.project_name,))
+        project = cursor.fetchone()
+        if not project:
+            return {"allowed": False, "reason": "Proje bulunamadı."}
+
+        # role_file_patterns: en uzun eşleşen prefix kazanır; "*" en düşük öncelikli genel kural.
+        cursor.execute(
+            "SELECT folder_path, can_read, can_write FROM role_file_patterns WHERE role_id = %s AND project_id = %s",
+            (target_user["role_id"], project["id"])
+        )
+        patterns = cursor.fetchall()
+
+        best_match = None
+        for pattern in patterns:
+            prefix = "" if pattern["folder_path"] == "*" else pattern["folder_path"]
+            if request.file_path.startswith(prefix):
+                if best_match is None or len(prefix) > len(best_match["folder_path"] if best_match["folder_path"] != "*" else ""):
+                    best_match = pattern
+
+        allowed = False
+        if best_match:
+            allowed = best_match["can_write"] if request.mode == "write" else best_match["can_read"]
+
+        if not allowed:
+            # Onaylı, süresi dolmamış bir izin talebi varsa varsayılan kuralı geçersiz kılar.
+            cursor.execute(
+                """
+                SELECT id FROM permission_requests
+                WHERE requested_by = %s AND project_id = %s AND file_path = %s
+                  AND status = 'approved' AND expires_at > NOW()
+                """,
+                (target_user["id"], project["id"], request.file_path)
+            )
+            if cursor.fetchone():
+                allowed = True
+
+        return {"allowed": allowed}
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/internal/audit")
+def record_audit_event(request: AuditEventRequest, user: dict = Depends(get_current_user)):
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        # Caginin gercek kimligini (hook'un mint edilmis token'i) varsayilan yap -
+        # hook script'leri user_id'yi ayrica göndermiyor, JWT'den zaten biliniyor.
+        user_id = request.user_id if request.user_id is not None else int(user["sub"])
+
+        project_id = request.project_id
+        if project_id is None and request.project_name:
+            cursor.execute("SELECT id FROM projects WHERE name = %s", (request.project_name,))
+            row = cursor.fetchone()
+            project_id = row["id"] if row else None
+
+        cursor.execute(
+            """
+            INSERT INTO ai_audit_log
+                (user_id, project_id, event_type, tool_name, file_path, query_text, result, detail, latency_ms)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
+            """,
+            (
+                user_id, project_id, request.event_type, request.tool_name,
+                request.file_path, request.query_text, request.result,
+                json.dumps(request.detail) if request.detail is not None else None,
+                request.latency_ms
+            )
+        )
+        conn.commit()
+        return cursor.fetchone()
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}

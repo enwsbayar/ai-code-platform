@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.env
+node_modules/
+/workspace/
+rag-platform/qdrant_storage/
+rag-platform/audit/audit.db
+.clinerules/00-stack.md
+.DS_Store
+Thumbs.db
