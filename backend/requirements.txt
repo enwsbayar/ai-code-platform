@@ -3,7 +3,11 @@ uvicorn==0.29.0
 psycopg2-binary==2.9.12
 python-jose==3.3.0
 passlib==1.7.4
-bcrypt==4.1.2
+# bcrypt>=4.1 kaldirdigi __about__ modulu yuzunden passlib 1.7.4 (bakimsiz, 2020'den beri
+# guncellenmedi) her hash/verify cagrisinda "(trapped) error reading bcrypt version" hatasi
+# loglar (canli testte yakalandi - islevsel olarak calisiyor ama gurultulu ve gereksiz
+# exception overhead'i var). passlib'in desteklediği son 4.0.x'e sabitlendi.
+bcrypt==4.0.1
 python-dotenv==1.0.1
 pydantic==2.7.1
 qdrant-client==1.9.1

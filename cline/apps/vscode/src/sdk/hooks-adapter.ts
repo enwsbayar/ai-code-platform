@@ -14,6 +14,7 @@
 import type {
 	AgentAfterToolContext,
 	AgentBeforeToolContext,
+	AgentBeforeToolResult,
 	AgentHooks,
 	AgentRunLifecycleContext,
 	AgentStopControl,
@@ -45,6 +46,26 @@ function mapStopControl(hookOutput: { cancel?: boolean; errorMessage?: string })
 		stop: true,
 		reason: hookOutput.errorMessage || undefined,
 	}
+}
+
+// beforeTool-only mapping: PreToolUse.ps1 deliberately never returns cancel:true anymore
+// (a past bug where stop:true/ControlledStopError froze the whole Cline session - see
+// PreToolUse.ps1's header comment). But mapStopControl only surfaces errorMessage when
+// cancel is true, so with cancel always false the hook's warning text was being silently
+// dropped and the blocked write proceeded with zero feedback to the model (caught in a
+// live corporate-permission test: an unauthorized BACKEND/ write succeeded with no warning
+// shown anywhere). AgentBeforeToolResult has a `skip` field distinct from `stop` - skip
+// fails just this one tool call (its output becomes the reason text, visible to the model)
+// without aborting the run the way stop:true does. That's the mechanism PreToolUse.ps1's
+// non-cancelling design needed all along.
+function mapBeforeToolResult(hookOutput: { cancel?: boolean; errorMessage?: string }): AgentBeforeToolResult | undefined {
+	if (hookOutput.cancel) {
+		return { stop: true, reason: hookOutput.errorMessage || undefined }
+	}
+	if (hookOutput.errorMessage) {
+		return { skip: true, reason: hookOutput.errorMessage }
+	}
+	return undefined
 }
 
 function taskIdFromSnapshot(snapshot: AgentRunLifecycleContext["snapshot"]): string {
@@ -99,7 +120,7 @@ export function buildAgentHooks(stateManager: StateManager, emitHookMessage?: Ho
 			return runUserPromptSubmit(ctx, hooksEnabled, emitHookMessage)
 		},
 
-		async beforeTool(ctx: AgentBeforeToolContext): Promise<{ stop?: boolean; reason?: string } | undefined> {
+		async beforeTool(ctx: AgentBeforeToolContext): Promise<AgentBeforeToolResult | undefined> {
 			let runningTs: number | undefined
 			try {
 				if (!hooksEnabled()) {
@@ -133,7 +154,7 @@ export function buildAgentHooks(stateManager: StateManager, emitHookMessage?: Ho
 						ts: runningTs,
 					}),
 				)
-				return mapStopControl(result)
+				return mapBeforeToolResult(result)
 			} catch (error) {
 				emitHookMessage?.(
 					buildHookStatusMessage({
@@ -149,6 +170,7 @@ export function buildAgentHooks(stateManager: StateManager, emitHookMessage?: Ho
 		},
 
 		async afterTool(ctx: AgentAfterToolContext): Promise<undefined> {
+			Logger.error(`[HooksAdapter] afterTool CALLED for tool=${ctx.toolCall.toolName} hooksEnabled=${hooksEnabled()}`)
 			let runningTs: number | undefined
 			try {
 				if (!hooksEnabled()) {

@@ -177,6 +177,7 @@ def login(request: LoginRequest):
         return {
             "access_token": token,
             "token_type": "bearer",
+            "user_id": user["id"],
             "role_id": user["role_id"],
             "role_name": role["name"] if role else None,
             "first_name": user.get("first_name"),

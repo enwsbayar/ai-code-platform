@@ -8,7 +8,12 @@ services:
       POSTGRES_PASSWORD: cline_password
       POSTGRES_DB: cline_db
     ports:
-      - "5432:5432"
+      # 5432 DEGIL 5433: bu makinede zaten native (Docker-disi) bir Windows
+      # PostgreSQL servisi 5432'yi dinliyor - "localhost:5432" host'tan bu container'a
+      # degil, o native servise gidiyordu (canli testte "password authentication
+      # failed for user cline_user" ile yakalandi - container'in KENDI ici, ornegin
+      # backend'in "postgres:5432" internal DNS'i, bundan etkilenmiyor).
+      - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./database/init.sql:/docker-entrypoint-initdb.d/01_init.sql
@@ -36,7 +41,13 @@ services:
       # ayri container'i degil, backend'in KENDI icini isaret eder (canli entegrasyon
       # testinde GET /rag/status'un sessizce 0 donmesiyle yakalandi - get_rag_status
       # baglanti hatasini bir except Exception: return 0 icinde yutuyordu).
-      QDRANT_HOST: qdrant
+      # "qdrant" (bu compose'un kendi servis adi) DEGIL "host.docker.internal" kullanilir -
+      # boylece hem bu dosyanin kendi qdrant servisi hem de standalone calisan
+      # rag-platform/docker-compose.yml'in ayni 6333 host portunu paylasan container'i
+      # (rag_qdrant) fark etmeksizin calisir; ikisi de host'a ayni portu publish ediyor
+      # (canli testte "qdrant" hostname'i cozulemedi - rag_qdrant kullanilirken bu
+      # compose'un kendi qdrant servisi hic ayaga kalkmamisti, DNS kaydi da yoktu).
+      QDRANT_HOST: host.docker.internal
       # hook-scripts/*.ps1|.sh'i KOPYALAMAK icin (provisioning.py, GET /projects/{id}/launch
       # container icinden cagirdiginda) - backend'in Docker build context'i yalnizca
       # ./backend, hook-scripts/ container'da baska turlu hic mevcut olmaz (canli
