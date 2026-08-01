@@ -59,7 +59,18 @@ def retrieve(
         raise ValueError("index_roots is required")
 
     if include_code is None:
-        include_code = _looks_code_related(query)
+        if source_types is not None:
+            # Cagiran taraf hangi source_type'lari istedigini acikca belirtmisse
+            # (orn. query_test.py --source-types codebase), sorgu metnindeki
+            # kod-anahtar-kelimesi sezgisi bunu EZMEMELI - canli testte "fatura
+            # toplami nasil hesaplanir" gibi kod ipucu icermeyen bir soruyla
+            # --source-types codebase verildiginde include_code sessizce False
+            # kaliyor, CODE_COLLECTION hic sorgulanmiyor, sonuc her zaman bos
+            # donuyordu (source_types filtresi zaten DOC_COLLECTION'da "codebase"
+            # turunde hicbir kayit bulamiyor - iki taraftan da 0 hit).
+            include_code = "codebase" in source_types
+        else:
+            include_code = _looks_code_related(query)
 
     query_filter = _build_filter(index_roots, source_types)
     hits = []

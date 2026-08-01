@@ -75,7 +75,7 @@ def run_tests():
     # Add dev to project members
     add_mem = requests.post(
         f"{BASE_URL}/projects/{project_id}/members",
-        json={"user_id": int(dev_data["role_id"])}, # dev user ID from token sub if available
+        json={"user_id": int(dev_data["user_id"])},
         headers=mgr_headers
     )
     print(f"  --> ✅ Developer Projeye Eklendi: {add_mem.json()}\n")

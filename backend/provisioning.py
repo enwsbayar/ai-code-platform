@@ -43,6 +43,38 @@ def _host_join(root: str, *parts: str) -> str:
     return str(p)
 
 
+# WORKSPACE_ROOT: bu surecin KENDI dosya sistemi gorunumunde workspace kokudur
+# (main.py'deki ayni isimli sabitle ayni anlam - container'da "/workspace" olarak eziliyor).
+WORKSPACE_ROOT = os.getenv("WORKSPACE_ROOT", "./workspace")
+# HOST_WORKSPACE_ROOT: main.py'deki ayni isimli sabitle ayni anlam - DB'ye workspace_path
+# olarak yazilan host-native kok. _local_workspace_path bunu WORKSPACE_ROOT'a cevirmek icin kullanir.
+HOST_WORKSPACE_ROOT = os.getenv("HOST_WORKSPACE_ROOT", WORKSPACE_ROOT)
+
+
+def _local_workspace_path(host_workspace_path: str) -> Path:
+    """DB'deki host-native workspace_path'i bu surecin KENDI dosya sistemi
+    gorunumunde (WORKSPACE_ROOT altinda) karsilik gelen gercek yola cevirir.
+
+    main.py'nin create_project'i workspace_path'i HOST_WORKSPACE_ROOT + path_segment
+    olarak yazar (_host_join ile) - burada tam tersini yapariz: HOST_WORKSPACE_ROOT
+    onekini soyup path_segment'i WORKSPACE_ROOT'a ekleriz. Dogrudan Path(host_workspace_path)
+    kullanmak (eski davranis) container Linux'ta calisirken Windows-stili
+    "C:\\Users\\..." stringini POSIX bir yol gibi yorumluyordu - backslash POSIX'te
+    ayirici DEGIL, bu da ".clinerules/hooks"un gercek workspace yerine "/app" altinda
+    "C:\\Users\\...\\ERP_Test_Project" adinda tek parca, anlamsiz bir dizine yazilmasina
+    yol aciyordu (canli testte yakalandi: hook'lar hicbir zaman gercek workspace'e
+    ulasmiyor, Cline'daki gercek dosya yazmalari audit'e hic dusmuyordu).
+    """
+    if "\\" in host_workspace_path or (len(host_workspace_path) > 1 and host_workspace_path[1] == ":"):
+        host_root = PureWindowsPath(HOST_WORKSPACE_ROOT)
+        host_path = PureWindowsPath(host_workspace_path)
+    else:
+        host_root = PurePosixPath(HOST_WORKSPACE_ROOT)
+        host_path = PurePosixPath(host_workspace_path)
+    relative = host_path.relative_to(host_root)
+    return Path(WORKSPACE_ROOT, *relative.parts)
+
+
 RAG_PYTHON = _host_join(HOST_REPO_ROOT, "rag-platform", ".venv", "Scripts", "python.exe")
 RAG_HOOK_QUERY_SCRIPT = _host_join(HOST_REPO_ROOT, "rag-platform", "scripts", "hook_query.py")
 RAG_INDEX_SCRIPT = _host_join(HOST_REPO_ROOT, "rag-platform", "scripts", "index_codebase.py")
@@ -138,7 +170,7 @@ def provision_workspace(project_id: int, user_id: int) -> Path:
         cursor.close()
         conn.close()
 
-    workspace_path = Path(project["workspace_path"])
+    workspace_path = _local_workspace_path(project["workspace_path"])
     hooks_dir = workspace_path / ".clinerules" / "hooks"
     hooks_dir.mkdir(parents=True, exist_ok=True)
 
@@ -147,8 +179,19 @@ def provision_workspace(project_id: int, user_id: int) -> Path:
     # test edilemedi, bkz. faz2.md "Riskler"). common.* her iki platformda da kendi
     # uzantisiyla kalir - o bir hook degil, digerlerinin `source`/dot-source ettigi
     # bir kutuphane; PreToolUse/PostToolUse/UserPromptSubmit onu isimle ariyor.
+    #
+    # sys.platform DEGIL HOST_WORKSPACE_ROOT'un formatina bakilir: bu surec (backend)
+    # container icinde Linux olarak calisirken bile Cline'in GERCEKTEN calistigi
+    # makine (host) Windows olabilir - sys.platform o zaman surecin KENDI isletim
+    # sistemini (Linux) doner, host'unkini degil (canli testte yakalandi: container
+    # icinde sys.platform=="linux" oldugu icin bu dal hep .sh yaziyordu, Windows'taki
+    # gercek Cline hic tanimadigi extensionless .sh hook'lari buluyordu - ya da,
+    # workspace_path bug'i duzelmeden once, hicbir sey bulamiyordu).
+    host_is_windows = "\\" in project["workspace_path"] or (
+        len(project["workspace_path"]) > 1 and project["workspace_path"][1] == ":"
+    )
     hook_names = ("PreToolUse", "PostToolUse", "UserPromptSubmit")
-    if sys.platform == "win32":
+    if host_is_windows:
         shutil.copy2(HOOK_SCRIPTS_DIR / "common.ps1", hooks_dir / "common.ps1")
         for name in hook_names:
             shutil.copy2(HOOK_SCRIPTS_DIR / f"{name}.ps1", hooks_dir / f"{name}.ps1")
