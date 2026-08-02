@@ -778,13 +778,29 @@ def check_permission(request: PermissionCheckRequest, user: dict = Depends(get_c
     cursor = conn.cursor()
 
     try:
+        # KIMLIK KAYNAGI: istemcinin gonderdigi os_username DEGIL, imzali JWT.
+        #
+        # Onceki hali (os_username ile arama) iki ayri hataya yol aciyordu:
+        #  1) Panel girisi tamamen goz ardi ediliyordu. Tek OS hesabi olan bir
+        #     makinede $env:USERNAME her zaman ayni (or. "ASUS"), yani o satira
+        #     hangi rol atanmissa Cline hep o rolle davraniyordu. Panelden
+        #     frontend olarak giren biri, os_username'i backend/manager rolune
+        #     eslenmis bir kullaniciysa BACKEND/ altina yazabiliyordu - canli
+        #     testte dogrulanan bug tam olarak buydu.
+        #  2) os_username istek govdesinde duz metin - herkes baskasinin
+        #     kullanici adini gonderip onun yetkilerini alabilirdi.
+        #
+        # provisioning.provision_workspace() zaten projeyi panelden ACAN
+        # kullaniciya ozel bir token uretip .clinerules/hooks/.auth_token'a
+        # yaziyor (bkz. GET /projects/{id}/launch). Dolayisiyla bu token,
+        # "panelde giris yapmis kullanici" kimliginin ta kendisi.
         cursor.execute(
-            "SELECT id, role_id, panel_session_active FROM users WHERE os_username = %s",
-            (request.os_username,)
+            "SELECT id, role_id, os_username, panel_session_active FROM users WHERE id = %s",
+            (int(user["sub"]),)
         )
         target_user = cursor.fetchone()
         if not target_user:
-            return {"allowed": False, "reason": "os_username eşleşmiyor."}
+            return {"allowed": False, "reason": "Kullanıcı bulunamadı."}
 
         if not target_user["panel_session_active"]:
             return {"allowed": False, "reason": "Panel oturumu kapalı - önce panelden giriş yapın."}

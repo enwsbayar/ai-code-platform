@@ -32,15 +32,24 @@ for path in "${FILE_PATHS[@]}"; do
   CHECK=$(invoke_permission_check "$path" "write")
   ALLOWED=$(echo "$CHECK" | jq -r '.allowed // empty' 2>/dev/null)
   if [[ "$ALLOWED" == "false" ]]; then
+    BLOCKED=true
     OUTSIDE=$(test_outside_workspace "$path" "$WORKSPACE_ROOT")
     if [[ "$OUTSIDE" == "true" ]]; then
-      BLOCKED=true
-      WARNINGS+=("ENGELLENDI: '$path' proje kokunun disinda, yazma reddedildi.")
+      WARNINGS+=("'$path' dosyasi proje kok dizininin disindadir; yazma yetkin yok.")
     else
-      WARNINGS+=("UYARI: '$path' icin yazma izniniz yok (rol bazli kural). OS izinleri bu denemeyi ayrica reddedebilir.")
+      WARNINGS+=("'$path' dosyasina yazma yetkin YOK (rol bazli kural). Bu dosyayi DEGISTIRME. Kullaniciya, degisiklik icin Web Panelinden 'Izin Talebi Olustur' ile yonetici onayi almasi gerektigini soyle.")
     fi
   fi
 done
 
-JOINED=$(printf "%s\n" "${WARNINGS[@]}")
-write_hook_output "$BLOCKED" "" "$JOINED"
+# PreToolUse.ps1'deki ile ayni gerekce: cancel:false iken YALNIZCA
+# contextModification modele ulasiyor, errorMessage sessizce dusuyor
+# (Cline 4.0.12 bundle'inda dogrulandi). Bu yuzden uyari contextModification'a
+# yaziliyor; cancel her zaman false (cancel:true tum gorevi oldururdu).
+if [[ "$BLOCKED" == "true" ]]; then
+  CTX="GUVENLIK_ENGELI: Asagidaki yazma islemi yetki kontrolunden gecemedi."$'\n'"$(printf "%s\n" "${WARNINGS[@]}")"$'\n'"Bu dosyalari degistirme; kullaniciya neden yapamadigini acikla."
+  write_hook_output false "$CTX" ""
+  exit 0
+fi
+
+write_hook_output false "" ""
