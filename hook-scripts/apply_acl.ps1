@@ -47,10 +47,22 @@ function Clear-Deny([string]$path) {
 
 function Set-DenyWrite([string]$path) {
     if (-not (Test-Path $path)) { return }
-    # (OI)(CI) = alt dosya/klasorlere miras. W=yazma, D=silme, DC=alt oge silme.
-    # Okuma bilincli olarak ACIK birakiliyor - kullanici bu dosyalar hakkinda
-    # Cline'a soru sorabilmeli, sadece degistirememeli.
-    & icacls $path /deny "${account}:(OI)(CI)(W,D,DC)" /C 2>&1 | Out-Null
+    # (OI)(CI) = alt dosya/klasorlere miras.
+    #
+    # DIKKAT - basit haklar (W, D) BURADA KULLANILAMAZ. icacls'in "(W)" kisayolu
+    # FILE_GENERIC_WRITE'a karsilik geliyor ve icinde SYNCHRONIZE + READ_CONTROL
+    # de var; bunlari deny'lamak dosya/klasor ACMAYI tamamen kiriyor, yani okuma
+    # da olmuyor ("Permission denied" ile listeleme bile basarisiz). Canli testte
+    # tam olarak bu yasandi.
+    #
+    # Bu yuzden yalnizca gercekten yazmaya ozgu haklar tek tek reddediliyor:
+    #   WD  yazma / dosya ekleme      AD  ekleme / alt klasor olusturma
+    #   WEA genisletilmis oznitelik   WA  oznitelik yazma
+    #   DE  silme                     DC  alt oge silme
+    # RD (okuma/listeleme), REA, RA, X (traverse), S (synchronize) ve RC
+    # DOKUNULMADAN kaliyor - kullanici bu dosyalari okuyup Cline'a soru
+    # sorabilmeli, sadece degistirememeli.
+    & icacls $path /deny "${account}:(OI)(CI)(WD,AD,WEA,WA,DE,DC)" /C 2>&1 | Out-Null
 }
 
 $projectName = Read-Cfg "PROJECT_NAME.txt"
