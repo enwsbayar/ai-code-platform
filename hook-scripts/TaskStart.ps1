@@ -1,0 +1,57 @@
+# TaskStart Hook
+#
+# Her Cline gorevinin basinda calisir ve rol bazli NTFS kisitlarini tazeler
+# (apply_acl.ps1). Boylece kullanici panelden farkli bir rolle giris yapip
+# projeyi yeniden actiginda, yeni rolun kisitlari ilk gorevle birlikte yururluge
+# girer - eski rolden kalan deny'lar da temizlenir (apply_acl idempotent).
+#
+# Bu, asil engelleme katmani. PreToolUse yalnizca modele "bu dosyaya yazma"
+# uyarisi verebiliyor (Cline 4.0.12'de tek bir tool cagrisini durduramiyor,
+# bkz. PreToolUse.ps1 basligi); gercek "hayir" cevabini isletim sistemi veriyor.
+#
+# Input:  { taskId, taskStart: { taskMetadata: {...} }, ... }
+# Output: { cancel, contextModification, errorMessage }
+
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $here "common.ps1")
+
+$hookInput = Read-HookInput   # girdi okunmali (stdin bosaltilmali), icerigi kullanilmiyor
+
+$applyScript = Join-Path $here "apply_acl.ps1"
+if (-not (Test-Path $applyScript)) {
+    Write-HookOutput -Cancel $false
+    exit 0
+}
+
+# ONEMLI: apply_acl.ps1'in ciktisi stdout'a KARISMAMALI - stdout yalnizca hook
+# JSON'u icin. Ciktiyi yakalayip stderr'e veriyoruz (Cline stderr'i log olarak
+# gosteriyor, JSON ayristirmasini bozmuyor).
+$applyOutput = ""
+try {
+    $applyOutput = (& $applyScript 2>&1 | Out-String).Trim()
+} catch {
+    $applyOutput = "[TaskStart] apply_acl basarisiz: $($_.Exception.Message)"
+}
+if ($applyOutput) { [Console]::Error.WriteLine($applyOutput) }
+
+# Modele hangi klasorlerin salt-okunur oldugunu bastan soyle - bosuna yazma
+# denemesi yapip OS hatasi almasindansa en basta bilsin.
+$ctx = ""
+try {
+    $cfg = Get-ProjectConfig
+    $acl = Invoke-RestMethod -Uri "$($cfg.BackendUrl)/internal/workspace-acl?project_name=$([uri]::EscapeDataString($cfg.ProjectName))" `
+        -Method Get -Headers @{ Authorization = "Bearer $($cfg.Token)" } -TimeoutSec 5
+    if (-not $acl.wildcard_write) {
+        $ro = @($acl.folders | Where-Object { -not $_.can_write } | ForEach-Object { $_.folder_path })
+        if ($ro.Count -gt 0) {
+            $ctx = "ERISIM_KAPSAMI: Bu projede su klasorler SALT OKUNUR: " + ($ro -join ", ") +
+                   ". Bu klasorlerdeki dosyalari okuyabilir ve hakkinda soru cevaplayabilirsin, " +
+                   "ama DEGISTIREMEZSIN - isletim sistemi izinleri de buna izin vermez. " +
+                   "Degisiklik gerekiyorsa kullaniciya Web Panelinden izin talebi olusturmasini soyle."
+        }
+    }
+} catch {
+    # Baglanti yoksa sessizce gec - kisitlama zaten OS seviyesinde uygulandi.
+}
+
+Write-HookOutput -Cancel $false -ContextModification $ctx

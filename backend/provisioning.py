@@ -195,6 +195,12 @@ def provision_workspace(project_id: int, user_id: int) -> Path:
         shutil.copy2(HOOK_SCRIPTS_DIR / "common.ps1", hooks_dir / "common.ps1")
         for name in hook_names:
             shutil.copy2(HOOK_SCRIPTS_DIR / f"{name}.ps1", hooks_dir / f"{name}.ps1")
+        # TaskStart + apply_acl: rol bazli NTFS kisitini her gorev basinda tazeler.
+        # ASIL engelleme katmani bu - PreToolUse tek bir tool cagrisini
+        # durduramiyor (bkz. PreToolUse.ps1 basligi), OS izinleri durduruyor.
+        # apply_acl.ps1 bir hook degil, TaskStart.ps1'in cagirdigi yardimci script.
+        shutil.copy2(HOOK_SCRIPTS_DIR / "TaskStart.ps1", hooks_dir / "TaskStart.ps1")
+        shutil.copy2(HOOK_SCRIPTS_DIR / "apply_acl.ps1", hooks_dir / "apply_acl.ps1")
     else:
         shutil.copy2(HOOK_SCRIPTS_DIR / "common.sh", hooks_dir / "common.sh")
         for name in hook_names:
