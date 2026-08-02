@@ -59,15 +59,29 @@ foreach ($path in $filePaths) {
     if ($null -ne $check -and -not $check.allowed) {
         $blocked = $true
         if (Test-OutsideWorkspace -FilePath $path -WorkspaceRoot $workspaceRoot) {
-            $warnings += "🚫 PROJE DIŞI ERİŞİM ENGELENDİ!`n`n'$path' dosyası proje kök dizininin dışındadır ve güvenlik gereği erişim engellenmiştir."
+            $warnings += "'$path' dosyasi proje kok dizininin disindadir; yazma yetkin yok."
         } else {
-            $warnings += "🚫 YETKİSİZ ERİŞİM ENGELİ!`n`n'$path' dosyasına yazma izniniz bulunmamaktadır.`n👉 Bu dosyayı değiştirmek istiyorsanız lütfen Web Panelinden (http://localhost:5173) 'İzin Talebi Oluştur' ekranından yönetici onayı isteyin."
+            $warnings += "'$path' dosyasina yazma yetkin YOK (rol bazli kural). Bu dosyayi DEGISTIRME. Kullaniciya, degisiklik icin Web Panelinden (http://localhost:5173) 'Izin Talebi Olustur' ile yonetici onayi almasi gerektigini soyle."
         }
     }
 }
 
 if ($blocked) {
-    Write-HookOutput -Cancel $false -ErrorMessage ($warnings -join "`n")
+    # DIKKAT: PreToolUse icin errorMessage KULLANILMIYOR. Kurulu Cline 4.0.12'nin
+    # bundle'inda PreToolUse sonucu su sekilde tuketiliyor:
+    #   if (a.cancel === true) { cancelTask(); throw }          <- tum gorevi oldurur
+    #   return a.contextModification && addHookContextToConversation(...), true
+    # Yani cancel:false iken YALNIZCA contextModification modele ulasir;
+    # errorMessage hicbir yerde okunmuyor (sessizce dusuyor). Onceki surum
+    # uyariyi errorMessage'a yaziyordu - bu yuzden model uyariyi hic gormuyordu.
+    #
+    # Bastaki "GUVENLIK_ENGELI:" oneki bilincli: eklenti contextModification'i
+    # /^([A-Z_]+):\s*(.*)/ ile ayristirip <hook_context type="guvenlik_engeli">
+    # etiketiyle konusmaya ekliyor.
+    $ctx = "GUVENLIK_ENGELI: Asagidaki yazma islemi yetki kontrolunden gecemedi.`n" +
+           ($warnings -join "`n") +
+           "`nBu dosyalari degistirme; kullaniciya neden yapamadigini acikla."
+    Write-HookOutput -Cancel $false -ContextModification $ctx
     exit 0
 }
 
