@@ -847,6 +847,74 @@ def check_permission(request: PermissionCheckRequest, user: dict = Depends(get_c
         cursor.close()
         conn.close()
 
+@app.get("/internal/workspace-acl")
+def get_workspace_acl(project_name: str, user: dict = Depends(get_current_user)):
+    """Panelde giris yapmis kullanicinin bu projedeki yazma haritasini doner.
+
+    Tuketicisi: hook-scripts/apply_acl.ps1 (host tarafinda calisir) - donen
+    haritayi NTFS ACL'e (icacls) cevirir. Hook'un kendisi bir tool cagrisini
+    fiziksel olarak durduramadigi icin (Cline 4.0.12'de PreToolUse ya tum gorevi
+    oldurur ya da hicbir sey yapmaz, bkz. PreToolUse.ps1 basligi) asil engelleme
+    isletim sistemi izinlerine birakiliyor - faz2.md'nin "OS asil duvar" ilkesi.
+
+    Kimlik check_permission ile ayni sekilde JWT'den cozulur, os_username'den DEGIL.
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT id, role_id, panel_session_active FROM users WHERE id = %s",
+            (int(user["sub"]),)
+        )
+        target_user = cursor.fetchone()
+        if not target_user:
+            raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+        if not target_user["panel_session_active"]:
+            raise HTTPException(status_code=409, detail="Panel oturumu kapalı.")
+
+        cursor.execute(
+            "SELECT id, workspace_path FROM projects WHERE name = %s", (project_name,)
+        )
+        project = cursor.fetchone()
+        if not project:
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        cursor.execute(
+            "SELECT folder_path, can_read, can_write FROM role_file_patterns WHERE role_id = %s AND project_id = %s",
+            (target_user["role_id"], project["id"])
+        )
+        patterns = cursor.fetchall()
+
+        # "*" (manager) varsa tum klasorler yazilabilir - script hicbir deny birakmaz.
+        wildcard_write = any(p["folder_path"] == "*" and p["can_write"] for p in patterns)
+
+        folders = [
+            {"folder_path": p["folder_path"], "can_write": bool(p["can_write"])}
+            for p in patterns if p["folder_path"] != "*"
+        ]
+
+        # Onayli, suresi dolmamis izin talepleri - dosya bazinda yazma geri verilir.
+        cursor.execute(
+            """
+            SELECT file_path FROM permission_requests
+            WHERE requested_by = %s AND project_id = %s
+              AND status = 'approved' AND expires_at > NOW()
+            """,
+            (target_user["id"], project["id"])
+        )
+        overrides = [r["file_path"] for r in cursor.fetchall()]
+
+        return {
+            "project_name": project_name,
+            "workspace_path": project["workspace_path"],
+            "wildcard_write": wildcard_write,
+            "folders": folders,
+            "write_overrides": overrides,
+        }
+    finally:
+        cursor.close()
+        conn.close()
+
 @app.post("/internal/audit")
 def record_audit_event(request: AuditEventRequest, user: dict = Depends(get_current_user)):
     conn = get_connection()
