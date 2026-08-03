@@ -206,6 +206,24 @@ def logout(user: dict = Depends(get_current_user)):
         cursor.close()
         conn.close()
 
+@app.get("/auth/session")
+def get_session(user: dict = Depends(get_current_user)):
+    # Cline'in kendi gomulu (EnterpriseAuthContext) giris ekrani bunu periyodik
+    # yokluyor - panelden cikis yapildiginda (panel_session_active=false)
+    # Cline'in arayuzu de otomatik olarak giris ekranina donsun diye.
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "SELECT panel_session_active FROM users WHERE id = %s",
+            (int(user["sub"]),)
+        )
+        row = cursor.fetchone()
+        return {"active": bool(row and row["panel_session_active"])}
+    finally:
+        cursor.close()
+        conn.close()
+
 @app.post("/auth/request-code")
 def request_code(request: RequestCodeRequest):
     conn = get_connection()
@@ -829,17 +847,24 @@ def check_permission(request: PermissionCheckRequest, user: dict = Depends(get_c
             allowed = best_match["can_write"] if request.mode == "write" else best_match["can_read"]
 
         if not allowed:
-            # Onaylı, süresi dolmamış bir izin talebi varsa varsayılan kuralı geçersiz kılar.
+            # Onayli, suresi dolmamis izin talepleri - PREFIX eslesmesi (role_file_patterns
+            # ile ayni mantik). Talep "BACKEND" (klasor) olarak girildiyse "BACKEND/main.py"
+            # yazmasini da kapsamali - once birebir esitlik araniyordu, "BACKEND" talebi
+            # "BACKEND/main.py" yazmasini hic karsilamiyordu (canli testte yakalandi:
+            # onaylandi ama yine reddedildi).
             cursor.execute(
                 """
-                SELECT id FROM permission_requests
-                WHERE requested_by = %s AND project_id = %s AND file_path = %s
+                SELECT file_path FROM permission_requests
+                WHERE requested_by = %s AND project_id = %s
                   AND status = 'approved' AND expires_at > NOW()
                 """,
-                (target_user["id"], project["id"], request.file_path)
+                (target_user["id"], project["id"])
             )
-            if cursor.fetchone():
-                allowed = True
+            for row in cursor.fetchall():
+                approved_path = row["file_path"].rstrip("/")
+                if request.file_path == approved_path or request.file_path.startswith(approved_path + "/"):
+                    allowed = True
+                    break
 
         return {"allowed": allowed}
 
