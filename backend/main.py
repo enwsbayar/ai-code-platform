@@ -56,6 +56,44 @@ def _host_join(root: str, name: str) -> str:
         return str(PureWindowsPath(root) / name)
     return str(PurePosixPath(root) / name)
 
+def _normalize_rel_path(file_path: Optional[str], workspace_path: Optional[str] = None) -> str:
+    """Yetki karsilastirmasi icin dosya yolunu kanonik hale getirir.
+
+    Hook, Cline'in arac cagrisindaki yolu HAM gonderiyor; Windows'ta bu yol
+    ters boluyla ("BACKEND\\config.py"), "./" onekiyle ya da tamamen mutlak
+    ("C:\\...\\TestProje\\BACKEND\\config.py") gelebiliyor. Karsilastirmalar
+    duz string prefix'iyle yapildigi icin bu bicimlerin hicbiri
+    "BACKEND/config.py" olarak kaydedilmis bir kurala/onaya eslesmiyordu:
+    isletim sistemi ACL'i (Join-Path ile kurulan) yazmaya izin verirken hook
+    "yetkin yok" diyordu - canli testte dogrulanan tutarsizlik tam olarak buydu.
+
+    Yapilanlar: tirnak/bosluk temizligi, ters bolu -> ileri bolu, mutlak yolun
+    workspace onekinin dusurulmesi, bastaki "./" ve "/" karakterlerinin atilmasi.
+    """
+    p = (file_path or "").strip().strip('"').strip("'").replace("\\", "/")
+    if workspace_path:
+        wp = workspace_path.replace("\\", "/").rstrip("/")
+        if wp and p.lower().startswith(wp.lower() + "/"):
+            p = p[len(wp) + 1:]
+    while p.startswith("./"):
+        p = p[2:]
+    return p.lstrip("/")
+
+
+def _path_matches(candidate: str, prefix: str) -> bool:
+    """candidate, prefix'in kendisi mi yoksa altinda mi? (klasor sinirina saygili)
+
+    Buyuk/kucuk harf duyarsiz: hedef isletim sistemi Windows ve orada
+    "backend/x.py" ile "BACKEND/x.py" AYNI dosya. Duyarli karsilastirma,
+    sadece harf buyuklugunu degistirerek kurali atlatma imkani verirdi.
+    """
+    c = candidate.lower().rstrip("/")
+    p = prefix.lower().rstrip("/")
+    if p == "":
+        return True
+    return c == p or c.startswith(p + "/")
+
+
 app = FastAPI()
 
 app.add_middleware(
@@ -398,7 +436,57 @@ def list_projects(user: dict = Depends(get_current_user)):
                 (int(user["sub"]),)
             )
 
-        return cursor.fetchall()
+        projects = cursor.fetchall()
+
+        # Her klasor icin GERCEK yazma yetkisini hesapla (rol kurallari + onayli
+        # izin talepleri). Onceden panel bunu tamamen istemci tarafinda, yalnizca
+        # role bakarak tahmin ediyordu ("rolun == klasor adi ? okuma/yazma :
+        # sadece okuma") - bu yuzden bir izin talebi onaylandiktan sonra bile
+        # etiket "sadece okuma" olarak kaliyordu (canli testte dogrulandi).
+        user_id = int(user["sub"])
+
+        for proj in projects:
+            cursor.execute(
+                "SELECT folder_path, can_read, can_write FROM role_file_patterns WHERE role_id = %s AND project_id = %s",
+                (user["role_id"], proj["id"])
+            )
+            patterns = cursor.fetchall()
+
+            cursor.execute(
+                """
+                SELECT file_path FROM permission_requests
+                WHERE requested_by = %s AND project_id = %s
+                  AND status = 'approved' AND expires_at > NOW()
+                """,
+                (user_id, proj["id"])
+            )
+            overrides = [_normalize_rel_path(r["file_path"]) for r in cursor.fetchall()]
+
+            for folder in proj["folders"]:
+                target = _normalize_rel_path(folder["folder_path"])
+
+                best, best_len = None, -1
+                for pattern in patterns:
+                    prefix = "" if pattern["folder_path"] == "*" else _normalize_rel_path(pattern["folder_path"])
+                    if _path_matches(target, prefix) and len(prefix) > best_len:
+                        best, best_len = pattern, len(prefix)
+
+                can_write = bool(best and best["can_write"])
+                # Klasorun tamami icin onay verilmisse tam yazma; tek bir dosya
+                # icin verilmisse klasor hala kisitli ama istisna oldugunu belirt.
+                partial = False
+                if not can_write:
+                    for ov in overrides:
+                        if _path_matches(target, ov):
+                            can_write = True
+                            break
+                        if _path_matches(ov, target):
+                            partial = True
+
+                folder["can_write"] = can_write
+                folder["has_exception"] = partial
+
+        return projects
 
     finally:
         cursor.close()
@@ -823,10 +911,15 @@ def check_permission(request: PermissionCheckRequest, user: dict = Depends(get_c
         if not target_user["panel_session_active"]:
             return {"allowed": False, "reason": "Panel oturumu kapalı - önce panelden giriş yapın."}
 
-        cursor.execute("SELECT id FROM projects WHERE name = %s", (request.project_name,))
+        cursor.execute(
+            "SELECT id, workspace_path FROM projects WHERE name = %s", (request.project_name,)
+        )
         project = cursor.fetchone()
         if not project:
             return {"allowed": False, "reason": "Proje bulunamadı."}
+
+        # Hook'un gonderdigi ham yolu kanonik hale getir (ters bolu / "./" / mutlak yol).
+        rel_path = _normalize_rel_path(request.file_path, project["workspace_path"])
 
         # role_file_patterns: en uzun eşleşen prefix kazanır; "*" en düşük öncelikli genel kural.
         cursor.execute(
@@ -835,12 +928,11 @@ def check_permission(request: PermissionCheckRequest, user: dict = Depends(get_c
         )
         patterns = cursor.fetchall()
 
-        best_match = None
+        best_match, best_len = None, -1
         for pattern in patterns:
-            prefix = "" if pattern["folder_path"] == "*" else pattern["folder_path"]
-            if request.file_path.startswith(prefix):
-                if best_match is None or len(prefix) > len(best_match["folder_path"] if best_match["folder_path"] != "*" else ""):
-                    best_match = pattern
+            prefix = "" if pattern["folder_path"] == "*" else _normalize_rel_path(pattern["folder_path"])
+            if _path_matches(rel_path, prefix) and len(prefix) > best_len:
+                best_match, best_len = pattern, len(prefix)
 
         allowed = False
         if best_match:
@@ -849,9 +941,7 @@ def check_permission(request: PermissionCheckRequest, user: dict = Depends(get_c
         if not allowed:
             # Onayli, suresi dolmamis izin talepleri - PREFIX eslesmesi (role_file_patterns
             # ile ayni mantik). Talep "BACKEND" (klasor) olarak girildiyse "BACKEND/main.py"
-            # yazmasini da kapsamali - once birebir esitlik araniyordu, "BACKEND" talebi
-            # "BACKEND/main.py" yazmasini hic karsilamiyordu (canli testte yakalandi:
-            # onaylandi ama yine reddedildi).
+            # yazmasini da kapsamali.
             cursor.execute(
                 """
                 SELECT file_path FROM permission_requests
@@ -861,8 +951,7 @@ def check_permission(request: PermissionCheckRequest, user: dict = Depends(get_c
                 (target_user["id"], project["id"])
             )
             for row in cursor.fetchall():
-                approved_path = row["file_path"].rstrip("/")
-                if request.file_path == approved_path or request.file_path.startswith(approved_path + "/"):
+                if _path_matches(rel_path, _normalize_rel_path(row["file_path"])):
                     allowed = True
                     break
 

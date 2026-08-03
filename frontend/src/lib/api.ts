@@ -37,6 +37,11 @@ export interface ProjectFolder {
 	id: number
 	folder_name: string
 	folder_path: string
+	// Backend'in hesapladigi GERCEK yetki (rol kurallari + onayli izin talepleri).
+	// Manager listesinde bu alanlar gelmeyebilir, o yuzden opsiyonel.
+	can_write?: boolean
+	// Klasorun tamami degil, icindeki tek bir dosya icin onay verilmisse true.
+	has_exception?: boolean
 }
 
 export interface OrganizeResult {

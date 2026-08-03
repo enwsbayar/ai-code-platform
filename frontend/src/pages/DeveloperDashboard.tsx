@@ -271,17 +271,31 @@ export function DeveloperDashboard() {
 									</button>
 								</div>
 								<div className="flex gap-2 pl-8">
-									{p.folders.map((f) => (
-										<span
-											className={
-												f.folder_name === ownFolder
-													? "rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700"
-													: "rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-500"
-											}
-											key={f.id}>
-											{f.folder_name} {f.folder_name === ownFolder ? "· okuma/yazma" : "· sadece okuma"}
-										</span>
-									))}
+									{p.folders.map((f) => {
+										// Yetki artik backend'den geliyor (rol kurallari + onayli izin
+										// talepleri birlikte degerlendirilir). Onceden burada yalnizca
+										// role bakiliyordu, bu yuzden bir izin onaylandiktan sonra bile
+										// etiket "sadece okuma" olarak kaliyordu.
+										const canWrite = f.can_write ?? f.folder_name === ownFolder
+										const label = canWrite
+											? "· okuma/yazma"
+											: f.has_exception
+												? "· sadece okuma (dosya bazlı izin var)"
+												: "· sadece okuma"
+										return (
+											<span
+												className={
+													canWrite
+														? "rounded-full bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700"
+														: f.has_exception
+															? "rounded-full bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-700"
+															: "rounded-full bg-slate-100 px-2 py-0.5 text-xs text-slate-500"
+												}
+												key={f.id}>
+												{f.folder_name} {label}
+											</span>
+										)
+									})}
 								</div>
 							</div>
 						))}
