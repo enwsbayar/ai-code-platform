@@ -42,7 +42,19 @@ try {
     $acl = Invoke-RestMethod -Uri "$($cfg.BackendUrl)/internal/workspace-acl?project_name=$([uri]::EscapeDataString($cfg.ProjectName))" `
         -Method Get -Headers @{ Authorization = "Bearer $($cfg.Token)" } -TimeoutSec 5
     if (-not $acl.wildcard_write) {
-        $ro = @($acl.folders | Where-Object { -not $_.can_write } | ForEach-Object { $_.folder_path })
+        # write_overrides (onayli izin talepleri) klasor duzeyinde geldiyse
+        # (orn. "BACKEND"), o klasoru salt-okunur listesinden dusur - aksi
+        # halde model onaya ragmen bastan "yapamam" deyip hic denemiyor
+        # (canli testte yakalandi: apply_acl.ps1/check_permission override'i
+        # dogru uyguluyordu ama bu mesaj hala eski kisitlamayi soyluyordu).
+        $overrides = @($acl.write_overrides | ForEach-Object { $_.TrimEnd('/','\') })
+        $ro = @(
+            $acl.folders | Where-Object { -not $_.can_write } | ForEach-Object {
+                $folder = $_.folder_path.TrimEnd('/', '\')
+                if ($overrides -contains $folder) { return }
+                $_.folder_path
+            }
+        )
         if ($ro.Count -gt 0) {
             $ctx = "ERISIM_KAPSAMI: Bu projede su klasorler SALT OKUNUR: " + ($ro -join ", ") +
                    ". Bu klasorlerdeki dosyalari okuyabilir ve hakkinda soru cevaplayabilirsin, " +

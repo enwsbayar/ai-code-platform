@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from "react"
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 
 interface EnterpriseAuthContextType {
 	isAuthenticated: boolean
@@ -12,7 +12,13 @@ interface EnterpriseAuthContextType {
 
 const EnterpriseAuthContext = createContext<EnterpriseAuthContextType | undefined>(undefined)
 
-async function apiLogin(username: string, password: string): Promise<void> {
+const TOKEN_STORAGE_KEY = "cline_enterprise_token"
+// Panel oturumu kapaninca (web panelinden cikis) Cline'in bu giris ekrani da
+// otomatik geri donsun diye - saf bellek-ici bir bayrak oldugu icin (eskiden)
+// panelden bagimsiz kaliyordu, hicbir zaman yeniden dogrulanmiyordu.
+const SESSION_POLL_MS = 30_000
+
+async function apiLogin(username: string, password: string): Promise<string> {
 	const response = await fetch("http://localhost:8000/auth/login", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
@@ -22,6 +28,37 @@ async function apiLogin(username: string, password: string): Promise<void> {
 	if (!response.ok) {
 		const data = await response.json()
 		throw new Error(data.detail || "Giriş başarısız oldu.")
+	}
+
+	const data = await response.json()
+	return data.access_token as string
+}
+
+async function apiCheckSession(token: string): Promise<boolean> {
+	try {
+		const response = await fetch("http://localhost:8000/auth/session", {
+			headers: { Authorization: `Bearer ${token}` },
+		})
+		if (!response.ok) {
+			return false
+		}
+		const data = await response.json()
+		return Boolean(data.active)
+	} catch {
+		// Backend'e ulasilamiyorsa oturumu zorla kapatma - agdaki gecici bir
+		// kesinti yuzunden kullaniciyi ortasindaki gorevden atmak istenmiyor.
+		return true
+	}
+}
+
+async function apiLogout(token: string): Promise<void> {
+	try {
+		await fetch("http://localhost:8000/auth/logout", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}` },
+		})
+	} catch {
+		// En-iyi-cabayla - client-side cikisi engellemez.
 	}
 }
 
@@ -62,12 +99,59 @@ export function EnterpriseAuthProvider({ children }: { children: ReactNode }) {
 	const [isAuthenticated, setIsAuthenticated] = useState(false)
 	const [isLoading, setIsLoading] = useState(false)
 	const [error, setError] = useState<string | undefined>(undefined)
+	const tokenRef = useRef<string | undefined>(undefined)
+
+	// Acilista: daha once bu webview'da giris yapilmissa token localStorage'da
+	// duruyor olabilir - hala gecerli mi (panelden cikis yapilmamis mi) diye
+	// backend'e sorulur. Onceden bu adim hic yoktu, isAuthenticated her zaman
+	// bellekte basliyordu (webview her yeniden acildiginda giris istiyordu ve
+	// panel oturumu kapansa bile hicbir zaman kendiliginden fark etmiyordu).
+	useEffect(() => {
+		const stored = localStorage.getItem(TOKEN_STORAGE_KEY)
+		if (!stored) {
+			return
+		}
+		tokenRef.current = stored
+		apiCheckSession(stored).then((active) => {
+			if (active) {
+				setIsAuthenticated(true)
+			} else {
+				localStorage.removeItem(TOKEN_STORAGE_KEY)
+				tokenRef.current = undefined
+			}
+		})
+	}, [])
+
+	// Panel oturumu kapanirsa (baska bir yerden - web panelinden - cikis
+	// yapildiysa) bunu yakalayip Cline'in kendi giris ekranina donmesini
+	// saglar. Yalnizca zaten giris yapilmisken calisir.
+	useEffect(() => {
+		if (!isAuthenticated) {
+			return
+		}
+		const interval = setInterval(async () => {
+			const token = tokenRef.current
+			if (!token) {
+				return
+			}
+			const active = await apiCheckSession(token)
+			if (!active) {
+				localStorage.removeItem(TOKEN_STORAGE_KEY)
+				tokenRef.current = undefined
+				setIsAuthenticated(false)
+				setError("Panel oturumu sonlandırıldı - tekrar giriş yapın.")
+			}
+		}, SESSION_POLL_MS)
+		return () => clearInterval(interval)
+	}, [isAuthenticated])
 
 	const login = useCallback(async (username: string, password: string) => {
 		setIsLoading(true)
 		setError(undefined)
 		try {
-			await apiLogin(username, password)
+			const token = await apiLogin(username, password)
+			tokenRef.current = token
+			localStorage.setItem(TOKEN_STORAGE_KEY, token)
 			setIsAuthenticated(true)
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Giriş başarısız oldu.")
@@ -113,6 +197,14 @@ export function EnterpriseAuthProvider({ children }: { children: ReactNode }) {
 	)
 
 	const logout = useCallback(() => {
+		// Iki yonlu: Cline tarafindan cikis yapmak paneldeki oturumu da kapatir
+		// (ayni /auth/logout ucu), boylece hangi tariftan cikis yapilirsa
+		// yapilsin ikisi de birlikte kilitlenir.
+		if (tokenRef.current) {
+			apiLogout(tokenRef.current)
+		}
+		localStorage.removeItem(TOKEN_STORAGE_KEY)
+		tokenRef.current = undefined
 		setIsAuthenticated(false)
 		setError(undefined)
 	}, [])
