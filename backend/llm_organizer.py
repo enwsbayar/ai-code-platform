@@ -203,12 +203,38 @@ def apply_classification(root: Path, decisions: list[dict]) -> dict:
             continue
 
         target_dir = frontend_dir if destination == "FRONTEND" else backend_dir
-        dest_path = target_dir / name
-        if dest_path.exists():
-            skipped.append({"name": name, "reason": "Hedefte aynı isimde bir öğe zaten var."})
-            continue
 
-        shutil.move(str(source), str(dest_path))
-        moved.append({"name": name, "to": destination})
+        if source.is_dir():
+            # Klasorun KENDISINI degil, ICINDEKI ogeleri hedefe tasi - "dosya1/"
+            # gibi anlamsiz/gecici bir isim sarmalayici olarak kalmasin, hedef
+            # (FRONTEND/BACKEND) projenin gercek koku olsun. Her cocuk ayri ayri
+            # cakisma kontrolunden gecer; cakisan cocuklar kaynak klasorde kalir.
+            any_moved = False
+            any_conflict = False
+            for child in sorted(source.iterdir()):
+                dest_child = target_dir / child.name
+                if dest_child.exists():
+                    skipped.append({
+                        "name": f"{name}/{child.name}",
+                        "reason": "Hedefte aynı isimde bir öğe zaten var.",
+                    })
+                    any_conflict = True
+                    continue
+                shutil.move(str(child), str(dest_child))
+                any_moved = True
+            if any_moved:
+                moved.append({"name": name, "to": destination})
+            if not any_conflict:
+                try:
+                    source.rmdir()  # tum cocuklar tasindiysa artik bos, kalinti klasoru birakma
+                except OSError:
+                    pass
+        else:
+            dest_path = target_dir / name
+            if dest_path.exists():
+                skipped.append({"name": name, "reason": "Hedefte aynı isimde bir öğe zaten var."})
+                continue
+            shutil.move(str(source), str(dest_path))
+            moved.append({"name": name, "to": destination})
 
     return {"moved": moved, "skipped": skipped}
