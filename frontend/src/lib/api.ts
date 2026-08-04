@@ -179,6 +179,9 @@ export const api = {
 			token,
 		),
 
+	deleteProject: (projectId: number, token: string) =>
+		request<{ message: string }>(`/projects/${projectId}`, { method: "DELETE" }, token),
+
 	pendingRequests: (token: string) => request<PendingPermissionRequest[]>("/permission-requests/pending", {}, token),
 
 	myRequests: (token: string) => request<MyPermissionRequest[]>("/permission-requests/mine", {}, token),
