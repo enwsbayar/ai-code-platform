@@ -729,7 +729,8 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
                     "moved": apply_result["moved"],
                     "unclassified": [s["name"] for s in apply_result["skipped"]],
                 }
-                organize_result["path_issues"] = analyze_path_issues(candidate)
+                moved_names = [m["name"] for m in apply_result["moved"]]
+                organize_result["path_issues"] = analyze_path_issues(candidate, moved_names)
 
         # container_path: bu surecin kendi dosya sistemi gorunumunde (mkdir icin).
         # workspace_path (DB'ye yazilan, host-native): ingestion/pipeline.py'deki
