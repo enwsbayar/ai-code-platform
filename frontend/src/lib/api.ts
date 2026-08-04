@@ -201,6 +201,9 @@ export const api = {
 
 	allRoles: (token: string) => request<AssignableRole[]>("/roles", {}, token),
 
+	createRole: (name: string, token: string) =>
+		request<AssignableRole>("/roles", { method: "POST", body: JSON.stringify({ name }) }, token),
+
 	createUser: (payload: CreateUserPayload, token: string) =>
 		request<UserItem>("/users", { method: "POST", body: JSON.stringify(payload) }, token),
 
