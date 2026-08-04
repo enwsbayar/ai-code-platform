@@ -125,6 +125,15 @@ export interface AuditLogEntry {
 	latency_ms: number | null
 }
 
+export interface FilePattern {
+	id: number
+	role_id: number
+	role_name: string
+	folder_path: string
+	can_read: boolean
+	can_write: boolean
+}
+
 export interface RagCollectionStatus {
 	source_type: string
 	chunk_count: number
@@ -232,6 +241,39 @@ export const api = {
 
 	deleteProject: (projectId: number, token: string) =>
 		request<{ message: string }>(`/projects/${projectId}`, { method: "DELETE" }, token),
+
+	listFilePatterns: (projectId: number, token: string) =>
+		request<FilePattern[]>(`/projects/${projectId}/file-patterns`, {}, token),
+
+	createFilePattern: (
+		projectId: number,
+		payload: { role_id: number; folder_path: string; can_read: boolean; can_write: boolean },
+		token: string,
+	) =>
+		request<FilePattern>(
+			`/projects/${projectId}/file-patterns`,
+			{ method: "POST", body: JSON.stringify(payload) },
+			token,
+		),
+
+	updateFilePattern: (
+		projectId: number,
+		patternId: number,
+		payload: { can_read?: boolean; can_write?: boolean },
+		token: string,
+	) =>
+		request<FilePattern>(
+			`/projects/${projectId}/file-patterns/${patternId}`,
+			{ method: "PATCH", body: JSON.stringify(payload) },
+			token,
+		),
+
+	deleteFilePattern: (projectId: number, patternId: number, token: string) =>
+		request<{ message: string }>(
+			`/projects/${projectId}/file-patterns/${patternId}`,
+			{ method: "DELETE" },
+			token,
+		),
 
 	applyPathFixes: (projectId: number, fixes: Omit<PathIssue, "id" | "description">[], token: string) =>
 		request<{ results: PathFixResult[] }>(

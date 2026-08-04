@@ -167,6 +167,16 @@ class ApprovePermissionRequest(BaseModel):
 class AddProjectMemberRequest(BaseModel):
     user_id: int
 
+class CreateFilePatternRequest(BaseModel):
+    role_id: int
+    folder_path: str
+    can_read: bool = True
+    can_write: bool = False
+
+class UpdateFilePatternRequest(BaseModel):
+    can_read: Optional[bool] = None
+    can_write: Optional[bool] = None
+
 class PathFixItem(BaseModel):
     file_path: str
     old_text: str
@@ -1001,6 +1011,115 @@ def add_project_member(project_id: int, request: AddProjectMemberRequest, user: 
 
         return member or {"message": "Kullanıcı zaten proje üyesi."}
 
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.get("/projects/{project_id}/file-patterns")
+def list_file_patterns(project_id: int, user: dict = Depends(require_manager)):
+    # role_file_patterns: "kim hangi klasore erisebilir" bilgisinin tutuldugu
+    # ayri tablo - create_project bunu rol basina otomatik/sabit 5 satirla
+    # doldurur, burasi manager'in bunlari elle goruntuleyip duzenlemesini saglar.
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        cursor.execute(
+            """
+            SELECT rfp.id, rfp.role_id, r.name AS role_name, rfp.folder_path, rfp.can_read, rfp.can_write
+            FROM role_file_patterns rfp
+            JOIN roles r ON r.id = rfp.role_id
+            WHERE rfp.project_id = %s
+            ORDER BY r.name, rfp.folder_path
+            """,
+            (project_id,)
+        )
+        return cursor.fetchall()
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/projects/{project_id}/file-patterns")
+def create_file_pattern(project_id: int, request: CreateFilePatternRequest, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        cursor.execute("SELECT id FROM roles WHERE id = %s", (request.role_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=400, detail="Geçersiz rol.")
+
+        cursor.execute(
+            """
+            INSERT INTO role_file_patterns (role_id, project_id, folder_path, can_read, can_write)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id, role_id, folder_path, can_read, can_write
+            """,
+            (request.role_id, project_id, request.folder_path, request.can_read, request.can_write)
+        )
+        pattern = cursor.fetchone()
+        conn.commit()
+
+        cursor.execute("SELECT name FROM roles WHERE id = %s", (request.role_id,))
+        pattern["role_name"] = cursor.fetchone()["name"]
+        return pattern
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.patch("/projects/{project_id}/file-patterns/{pattern_id}")
+def update_file_pattern(
+    project_id: int, pattern_id: int, request: UpdateFilePatternRequest, user: dict = Depends(require_manager)
+):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        updates = []
+        params = []
+        if request.can_read is not None:
+            updates.append("can_read = %s")
+            params.append(request.can_read)
+        if request.can_write is not None:
+            updates.append("can_write = %s")
+            params.append(request.can_write)
+        if not updates:
+            raise HTTPException(status_code=400, detail="Güncellenecek bir alan belirtilmedi.")
+
+        params.extend([pattern_id, project_id])
+        cursor.execute(
+            f"UPDATE role_file_patterns SET {', '.join(updates)} WHERE id = %s AND project_id = %s "
+            "RETURNING id, role_id, folder_path, can_read, can_write",
+            params
+        )
+        pattern = cursor.fetchone()
+        if not pattern:
+            raise HTTPException(status_code=404, detail="Kural bulunamadı.")
+        conn.commit()
+        return pattern
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.delete("/projects/{project_id}/file-patterns/{pattern_id}")
+def delete_file_pattern(project_id: int, pattern_id: int, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "DELETE FROM role_file_patterns WHERE id = %s AND project_id = %s RETURNING id",
+            (pattern_id, project_id)
+        )
+        deleted = cursor.fetchone()
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Kural bulunamadı.")
+        conn.commit()
+        return {"message": "Kural silindi."}
     finally:
         cursor.close()
         conn.close()

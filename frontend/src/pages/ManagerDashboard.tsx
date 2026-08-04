@@ -3,6 +3,7 @@ import {
 	CheckIcon,
 	ExternalLinkIcon,
 	FolderIcon,
+	KeyRoundIcon,
 	LoaderCircleIcon,
 	LogOutIcon,
 	PlusIcon,
@@ -14,8 +15,10 @@ import { useEffect, useState } from "react"
 import { useAuth } from "../context/AuthContext"
 import {
 	api,
+	type AssignableRole,
 	type ClassificationDecision,
 	type ClassificationItem,
+	type FilePattern,
 	type PathFixResult,
 	type PendingPermissionRequest,
 	type Project,
@@ -530,6 +533,196 @@ function AddMemberModal({
 	)
 }
 
+function FileAccessModal({ project, onClose }: { project: Project; onClose: () => void }) {
+	const { user } = useAuth()
+	const [patterns, setPatterns] = useState<FilePattern[]>([])
+	const [roles, setRoles] = useState<AssignableRole[]>([])
+	const [isLoading, setIsLoading] = useState(true)
+	const [error, setError] = useState<string | undefined>(undefined)
+
+	const [newRoleId, setNewRoleId] = useState<number | "">("")
+	const [newFolderPath, setNewFolderPath] = useState("")
+	const [newCanRead, setNewCanRead] = useState(true)
+	const [newCanWrite, setNewCanWrite] = useState(false)
+	const [isAdding, setIsAdding] = useState(false)
+
+	const load = () => {
+		if (!user) return
+		setIsLoading(true)
+		Promise.all([api.listFilePatterns(project.id, user.token), api.allRoles(user.token)])
+			.then(([p, r]) => {
+				setPatterns(p)
+				setRoles(r)
+				if (r.length > 0 && newRoleId === "") setNewRoleId(r[0].id)
+			})
+			.catch((err) => setError(err instanceof Error ? err.message : "Erişimler alınamadı."))
+			.finally(() => setIsLoading(false))
+	}
+
+	useEffect(load, [user, project.id])
+
+	const toggleField = async (pattern: FilePattern, field: "can_read" | "can_write") => {
+		if (!user) return
+		const nextValue = !pattern[field]
+		try {
+			const updated = await api.updateFilePattern(project.id, pattern.id, { [field]: nextValue }, user.token)
+			setPatterns((prev) => prev.map((p) => (p.id === pattern.id ? { ...p, ...updated } : p)))
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Güncellenemedi.")
+		}
+	}
+
+	const handleDelete = async (patternId: number) => {
+		if (!user) return
+		try {
+			await api.deleteFilePattern(project.id, patternId, user.token)
+			setPatterns((prev) => prev.filter((p) => p.id !== patternId))
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Silinemedi.")
+		}
+	}
+
+	const handleAdd = async (e: React.FormEvent) => {
+		e.preventDefault()
+		if (!user || !newFolderPath.trim() || newRoleId === "") return
+		setIsAdding(true)
+		setError(undefined)
+		try {
+			const created = await api.createFilePattern(
+				project.id,
+				{ role_id: Number(newRoleId), folder_path: newFolderPath.trim(), can_read: newCanRead, can_write: newCanWrite },
+				user.token,
+			)
+			setPatterns((prev) => [...prev, created])
+			setNewFolderPath("")
+			setNewCanRead(true)
+			setNewCanWrite(false)
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Eklenemedi.")
+		} finally {
+			setIsAdding(false)
+		}
+	}
+
+	return (
+		<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+			<div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+				<h2 className="text-base font-semibold text-slate-900 mb-1">Dosya Erişimleri</h2>
+				<p className="text-xs text-slate-500 mb-4">{project.name}</p>
+
+				{isLoading ? (
+					<div className="flex justify-center py-8">
+						<LoaderCircleIcon className="size-5 animate-spin text-slate-400" />
+					</div>
+				) : (
+					<div className="flex flex-col gap-2 max-h-64 overflow-y-auto mb-4">
+						{patterns.length === 0 ? (
+							<p className="text-sm text-slate-400">Henüz bir kural yok.</p>
+						) : (
+							patterns.map((p) => (
+								<div
+									className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm"
+									key={p.id}>
+									<div className="min-w-0">
+										<span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs text-indigo-700">
+											{p.role_name}
+										</span>
+										<span className="ml-2 font-mono text-xs text-slate-600">{p.folder_path}</span>
+									</div>
+									<div className="flex items-center gap-3 shrink-0">
+										<label className="flex items-center gap-1 text-xs text-slate-600">
+											<input
+												checked={p.can_read}
+												className="accent-indigo-600"
+												onChange={() => toggleField(p, "can_read")}
+												type="checkbox"
+											/>
+											Okuma
+										</label>
+										<label className="flex items-center gap-1 text-xs text-slate-600">
+											<input
+												checked={p.can_write}
+												className="accent-indigo-600"
+												onChange={() => toggleField(p, "can_write")}
+												type="checkbox"
+											/>
+											Yazma
+										</label>
+										<button
+											className="text-slate-400 hover:text-red-600"
+											onClick={() => handleDelete(p.id)}
+											type="button">
+											<Trash2Icon className="size-3.5" />
+										</button>
+									</div>
+								</div>
+							))
+						)}
+					</div>
+				)}
+
+				<form className="flex items-end gap-2 border-t border-slate-100 pt-3" onSubmit={handleAdd}>
+					<div className="flex flex-col gap-1 flex-1 min-w-0">
+						<label className="text-xs font-medium text-slate-700">Rol</label>
+						<select
+							className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+							onChange={(e) => setNewRoleId(Number(e.target.value))}
+							value={newRoleId}>
+							{roles.map((r) => (
+								<option key={r.id} value={r.id}>
+									{r.name}
+								</option>
+							))}
+						</select>
+					</div>
+					<div className="flex flex-col gap-1 flex-1 min-w-0">
+						<label className="text-xs font-medium text-slate-700">Klasör yolu</label>
+						<input
+							className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
+							onChange={(e) => setNewFolderPath(e.target.value)}
+							placeholder="ör. BACKEND/config/"
+							type="text"
+							value={newFolderPath}
+						/>
+					</div>
+					<label className="flex items-center gap-1 text-xs text-slate-600 pb-1.5">
+						<input
+							checked={newCanRead}
+							className="accent-indigo-600"
+							onChange={(e) => setNewCanRead(e.target.checked)}
+							type="checkbox"
+						/>
+						Okuma
+					</label>
+					<label className="flex items-center gap-1 text-xs text-slate-600 pb-1.5">
+						<input
+							checked={newCanWrite}
+							className="accent-indigo-600"
+							onChange={(e) => setNewCanWrite(e.target.checked)}
+							type="checkbox"
+						/>
+						Yazma
+					</label>
+					<button
+						className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+						disabled={isAdding || !newFolderPath.trim() || newRoleId === ""}
+						type="submit">
+						{isAdding ? "..." : "Ekle"}
+					</button>
+				</form>
+
+				{error && <p className="text-sm text-red-600 mt-2">{error}</p>}
+
+				<div className="flex justify-end mt-4">
+					<button className="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100" onClick={onClose} type="button">
+						Kapat
+					</button>
+				</div>
+			</div>
+		</div>
+	)
+}
+
 function DeleteProjectModal({
 	project,
 	onClose,
@@ -743,6 +936,7 @@ export function ManagerDashboard() {
 	const [approvingRequest, setApprovingRequest] = useState<PendingPermissionRequest | null>(null)
 	const [addMemberProject, setAddMemberProject] = useState<Project | null>(null)
 	const [deletingProject, setDeletingProject] = useState<Project | null>(null)
+	const [fileAccessProject, setFileAccessProject] = useState<Project | null>(null)
 	const [activeTab, setActiveTab] = useState<Tab>("projects")
 
 	const loadData = async () => {
@@ -885,6 +1079,13 @@ export function ManagerDashboard() {
 												Üye Ekle
 											</button>
 											<button
+												className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 border border-slate-200"
+												onClick={() => setFileAccessProject(p)}
+												type="button">
+												<KeyRoundIcon className="size-3.5" />
+												Erişimler
+											</button>
+											<button
 												className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50"
 												onClick={() => openProjectInVSCode(p.id, user.token)}
 												type="button">
@@ -925,6 +1126,10 @@ export function ManagerDashboard() {
 					onClose={() => setAddMemberProject(null)}
 					project={addMemberProject}
 				/>
+			)}
+
+			{fileAccessProject && (
+				<FileAccessModal onClose={() => setFileAccessProject(null)} project={fileAccessProject} />
 			)}
 
 			{deletingProject && (
