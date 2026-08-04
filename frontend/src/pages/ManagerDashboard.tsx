@@ -62,6 +62,7 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 	const [classificationItems, setClassificationItems] = useState<ClassificationItem[] | null>(null)
 	const [decisions, setDecisions] = useState<Record<string, "FRONTEND" | "BACKEND" | "belirsiz">>({})
 	const [isPlanning, setIsPlanning] = useState(false)
+	const [alreadyOrganizedNotice, setAlreadyOrganizedNotice] = useState(false)
 
 	const toggleIssue = (id: number) => {
 		setSelectedIssueIds((prev) => {
@@ -136,7 +137,10 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 		try {
 			const plan = await api.planImport(sourcePath.trim(), user.token)
 			if (plan.status === "already_organized") {
-				await createProjectNow()
+				// Hicbir sey siniflandirilmiyor (FRONTEND/BACKEND zaten var) ama
+				// yine de manager'a acikca sorup onay istiyoruz - sessizce devam
+				// etmiyoruz.
+				setAlreadyOrganizedNotice(true)
 				return
 			}
 			setClassificationItems(plan.items)
@@ -155,6 +159,36 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 			destination: decisions[i.name] ?? i.destination,
 		}))
 		await createProjectNow(classificationDecisions)
+	}
+
+	if (alreadyOrganizedNotice && !createdProject) {
+		return (
+			<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+				<div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+					<h2 className="text-base font-semibold text-slate-900 mb-2">Klasör Zaten Organize Edilmiş</h2>
+					<p className="text-sm text-slate-600 mb-4">
+						"{sourcePath.trim()}" klasöründe hem FRONTEND/ hem BACKEND/ zaten var, LLM'e sınıflandırma
+						sorulmadı. Devam edilsin mi?
+					</p>
+					{error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+					<div className="flex justify-end gap-2">
+						<button
+							className="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100"
+							onClick={onClose}
+							type="button">
+							İptal
+						</button>
+						<button
+							className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+							disabled={isSubmitting}
+							onClick={() => createProjectNow()}
+							type="button">
+							{isSubmitting ? "Oluşturuluyor..." : "Devam Et"}
+						</button>
+					</div>
+				</div>
+			</div>
+		)
 	}
 
 	if (classificationItems && !createdProject) {

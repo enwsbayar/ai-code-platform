@@ -4,11 +4,17 @@ LLM'e (Ollama) buldurur. Sonuc, manager'in panelde tek tek (ya da hepsini
 birden) onaylayip UYGULAYABILECEGI bir oneri listesidir - hicbir dosya burada
 DOGRUDAN degistirilmez (bkz. apply_path_fixes, ayri ve acik bir onay adimi).
 
-SINIRLAMA (bilerek, project_organizer.py'nin ayni ilkesiyle tutarli): LLM
-yanlis/eksik oneri uretebilir - bu yuzden hicbir oneri manager onayi olmadan
-uygulanmaz. Analiz yalnizca kok seviyesindeki ve FRONTEND//BACKEND kokundeki
-bilinen config dosyalarini tarar (tum kod tabanini taramak hem pahali hem de
-gercek path kirilmalarinin buyuk cogunlugu zaten bu dosyalarda olur).
+SINIRLAMA (bilerek): LLM yanlis/eksik oneri uretebilir - bu yuzden hicbir
+oneri manager onayi olmadan uygulanmaz. Iki kademeli tarama yapiyoruz:
+  1. Kok seviyesindeki ve FRONTEND/BACKEND kokundeki bilinen config dosyalari
+     (her zaman LLM'e gonderilir - ucuz, kucuk sayida dosya).
+  2. Gercek kod dosyalari (moved_names ile bilinen eski ust-seviye klasor
+     adlari verildiyse): tum FRONTEND/BACKEND agaci ucuz bir string aramasiyla
+     (LLM'siz) taranir, icinde eski isimlerden biri gecen dosyalar bulunur -
+     SADECE bunlar (tum kod tabani degil) LLM'e gonderilir. Boylece "dosya1
+     klasorundeki bir backend URL'i hala 'dosya2' diye referans veriyor" gibi
+     kod-ici kirilmalar da yakalanir, her dosyayi LLM'e gondermenin maliyeti
+     olmadan.
 """
 
 import json
@@ -42,6 +48,13 @@ CANDIDATE_FILENAMES = (
 
 MAX_FILE_BYTES = 20_000  # bu boyuttan buyuk dosyalar (ör. kilitli lockfile'lar) atlanir
 
+SOURCE_CODE_EXTENSIONS = {
+    ".js", ".jsx", ".ts", ".tsx", ".py", ".java", ".go", ".rb", ".php", ".cs",
+    ".json", ".yml", ".yaml", ".html", ".css",
+}
+IGNORED_SCAN_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".clinerules"}
+MAX_SOURCE_CANDIDATES = 15  # eski-isim gecen dosyalardan LLM'e gonderilecek ust sinir (maliyet/sure)
+
 
 def _candidate_files(project_root: Path) -> list[Path]:
     found = []
@@ -53,6 +66,40 @@ def _candidate_files(project_root: Path) -> list[Path]:
             candidate = d / name
             if candidate.is_file() and candidate.stat().st_size <= MAX_FILE_BYTES:
                 found.append(candidate)
+    return found
+
+
+def _source_code_candidates(project_root: Path, moved_names: list[str]) -> list[Path]:
+    """FRONTEND/BACKEND agacinda, icinde eski (tasima-oncesi) ust-seviye
+    klasor adlarindan biri GECEN dosyalari bulur - LLM'siz, ucuz bir string
+    aramasi. Bu, "dosya2 icindeki bir dosya hala 'dosya1'e referans veriyor"
+    turu kod-ici kirilmalarin yakalanmasini saglar, tum agaci LLM'e gondermeden.
+    """
+    if not moved_names:
+        return []
+
+    found: list[Path] = []
+    for base_name in ("FRONTEND", "BACKEND"):
+        base = project_root / base_name
+        if not base.is_dir():
+            continue
+        for file_path in base.rglob("*"):
+            if len(found) >= MAX_SOURCE_CANDIDATES:
+                return found
+            if not file_path.is_file():
+                continue
+            if any(part in IGNORED_SCAN_DIRS for part in file_path.relative_to(project_root).parts):
+                continue
+            if file_path.suffix not in SOURCE_CODE_EXTENSIONS:
+                continue
+            try:
+                if file_path.stat().st_size > MAX_FILE_BYTES:
+                    continue
+                content = file_path.read_text(encoding="utf-8")
+            except (UnicodeDecodeError, OSError):
+                continue
+            if any(name in content for name in moved_names):
+                found.append(file_path)
     return found
 
 
@@ -85,15 +132,22 @@ def _call_ollama(prompt: str) -> str:
     return resp.json()["response"]
 
 
-def analyze_path_issues(project_root: Path) -> list[dict]:
+def analyze_path_issues(project_root: Path, moved_names: list[str] | None = None) -> list[dict]:
     """project_root: organize_project'in calistigi kok (host/container-ici
     gorunum - _candidate_files zaten sadece bu surecin kendi dosya sistemi
     uzerinden okuyor, _host_join'deki host/container ayrimina burada gerek yok).
+
+    moved_names: llm_organizer.apply_classification'in tasidigi eski ust-seviye
+    isimler (ör. ["dosya1", "dosya2"]) - verilirse kod dosyalari da taranir
+    (bkz. _source_code_candidates). Verilmezse (ör. proje zaten organize
+    edilmisti, hic tasima olmadi) yalnizca bilinen config dosyalari taranir.
     """
     issues: list[dict] = []
     next_id = 1
 
-    for file_path in _candidate_files(project_root):
+    all_candidates = _candidate_files(project_root) + _source_code_candidates(project_root, moved_names or [])
+
+    for file_path in all_candidates:
         rel_path = str(file_path.relative_to(project_root)).replace("\\", "/")
         try:
             content = file_path.read_text(encoding="utf-8")
