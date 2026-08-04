@@ -193,6 +193,9 @@ class CreateUserRequest(BaseModel):
     title: Optional[str] = None
     department: Optional[str] = None
 
+class CreateRoleRequest(BaseModel):
+    name: str
+
 class PermissionCheckRequest(BaseModel):
     os_username: str
     project_name: str
@@ -559,6 +562,32 @@ def list_roles(user: dict = Depends(require_manager)):
         cursor.execute("SELECT id, name FROM roles ORDER BY name")
         return cursor.fetchall()
 
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/roles")
+def create_role(request: CreateRoleRequest, user: dict = Depends(require_manager)):
+    # Yeni rol, mevcut projelerde otomatik hicbir role_file_patterns satiri
+    # ALMAZ - create_project'teki 5 satirlik varsayilan yalnizca frontend/
+    # backend/manager isimlerini biliyor. Manager bu rolu projelere Erisimler
+    # panelinden (POST /projects/{id}/file-patterns) elle eklemeli - bu, bu
+    # ozelligin butun amaci (otomatik degil, manuel erisim).
+    name = request.name.strip().lower()
+    if not name:
+        raise HTTPException(status_code=400, detail="Rol adı boş olamaz.")
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        try:
+            cursor.execute("INSERT INTO roles (name) VALUES (%s) RETURNING id, name", (name,))
+        except psycopg2.errors.UniqueViolation:
+            conn.rollback()
+            raise HTTPException(status_code=400, detail=f"'{name}' rolü zaten var.")
+        role = cursor.fetchone()
+        conn.commit()
+        return role
     finally:
         cursor.close()
         conn.close()

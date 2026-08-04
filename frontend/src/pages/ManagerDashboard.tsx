@@ -27,13 +27,15 @@ import {
 import { openProjectInVSCode } from "../lib/vscode"
 import { AuditPage } from "./AuditPage"
 import { DocumentsPage } from "./DocumentsPage"
+import { RolesPage } from "./RolesPage"
 import { UsersPage } from "./UsersPage"
 
-type Tab = "projects" | "users" | "audit" | "documents"
+type Tab = "projects" | "users" | "roles" | "audit" | "documents"
 
 const TABS: { id: Tab; label: string }[] = [
 	{ id: "projects", label: "Projeler" },
 	{ id: "users", label: "Kullanıcılar" },
+	{ id: "roles", label: "Roller" },
 	{ id: "audit", label: "Audit" },
 	{ id: "documents", label: "Dokümanlar" },
 ]
@@ -537,10 +539,10 @@ function FileAccessModal({ project, onClose }: { project: Project; onClose: () =
 	const { user } = useAuth()
 	const [patterns, setPatterns] = useState<FilePattern[]>([])
 	const [roles, setRoles] = useState<AssignableRole[]>([])
+	const [selectedRoleId, setSelectedRoleId] = useState<number | "">("")
 	const [isLoading, setIsLoading] = useState(true)
 	const [error, setError] = useState<string | undefined>(undefined)
 
-	const [newRoleId, setNewRoleId] = useState<number | "">("")
 	const [newFolderPath, setNewFolderPath] = useState("")
 	const [newCanRead, setNewCanRead] = useState(true)
 	const [newCanWrite, setNewCanWrite] = useState(false)
@@ -553,13 +555,20 @@ function FileAccessModal({ project, onClose }: { project: Project; onClose: () =
 			.then(([p, r]) => {
 				setPatterns(p)
 				setRoles(r)
-				if (r.length > 0 && newRoleId === "") setNewRoleId(r[0].id)
 			})
 			.catch((err) => setError(err instanceof Error ? err.message : "Erişimler alınamadı."))
 			.finally(() => setIsLoading(false))
 	}
 
 	useEffect(load, [user, project.id])
+
+	// Rol listesi geldikten sonra ilk secimi yap - roller cok sayida olabilecegi
+	// icin oncelikle bir rol secilmeden hicbir kural gosterilmiyor/eklenemiyor.
+	useEffect(() => {
+		if (roles.length > 0 && selectedRoleId === "") {
+			setSelectedRoleId(roles[0].id)
+		}
+	}, [roles, selectedRoleId])
 
 	const toggleField = async (pattern: FilePattern, field: "can_read" | "can_write") => {
 		if (!user) return
@@ -584,13 +593,18 @@ function FileAccessModal({ project, onClose }: { project: Project; onClose: () =
 
 	const handleAdd = async (e: React.FormEvent) => {
 		e.preventDefault()
-		if (!user || !newFolderPath.trim() || newRoleId === "") return
+		if (!user || !newFolderPath.trim() || selectedRoleId === "") return
 		setIsAdding(true)
 		setError(undefined)
 		try {
 			const created = await api.createFilePattern(
 				project.id,
-				{ role_id: Number(newRoleId), folder_path: newFolderPath.trim(), can_read: newCanRead, can_write: newCanWrite },
+				{
+					role_id: Number(selectedRoleId),
+					folder_path: newFolderPath.trim(),
+					can_read: newCanRead,
+					can_write: newCanWrite,
+				},
 				user.token,
 			)
 			setPatterns((prev) => [...prev, created])
@@ -604,31 +618,45 @@ function FileAccessModal({ project, onClose }: { project: Project; onClose: () =
 		}
 	}
 
+	const rolePatterns = patterns.filter((p) => p.role_id === selectedRoleId)
+
 	return (
 		<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
 			<div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
 				<h2 className="text-base font-semibold text-slate-900 mb-1">Dosya Erişimleri</h2>
 				<p className="text-xs text-slate-500 mb-4">{project.name}</p>
 
+				<div className="flex flex-col gap-1 mb-4">
+					<label className="text-xs font-medium text-slate-700" htmlFor="access-role-select">
+						Önce rol seçin
+					</label>
+					<select
+						className="rounded-lg border border-slate-300 px-2 py-2 text-sm"
+						id="access-role-select"
+						onChange={(e) => setSelectedRoleId(Number(e.target.value))}
+						value={selectedRoleId}>
+						{roles.map((r) => (
+							<option key={r.id} value={r.id}>
+								{r.name}
+							</option>
+						))}
+					</select>
+				</div>
+
 				{isLoading ? (
 					<div className="flex justify-center py-8">
 						<LoaderCircleIcon className="size-5 animate-spin text-slate-400" />
 					</div>
 				) : (
-					<div className="flex flex-col gap-2 max-h-64 overflow-y-auto mb-4">
-						{patterns.length === 0 ? (
-							<p className="text-sm text-slate-400">Henüz bir kural yok.</p>
+					<div className="flex flex-col gap-2 max-h-56 overflow-y-auto mb-4">
+						{rolePatterns.length === 0 ? (
+							<p className="text-sm text-slate-400">Bu rol için henüz bir kural yok.</p>
 						) : (
-							patterns.map((p) => (
+							rolePatterns.map((p) => (
 								<div
 									className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm"
 									key={p.id}>
-									<div className="min-w-0">
-										<span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs text-indigo-700">
-											{p.role_name}
-										</span>
-										<span className="ml-2 font-mono text-xs text-slate-600">{p.folder_path}</span>
-									</div>
+									<span className="font-mono text-xs text-slate-600 truncate">{p.folder_path}</span>
 									<div className="flex items-center gap-3 shrink-0">
 										<label className="flex items-center gap-1 text-xs text-slate-600">
 											<input
@@ -663,19 +691,6 @@ function FileAccessModal({ project, onClose }: { project: Project; onClose: () =
 
 				<form className="flex items-end gap-2 border-t border-slate-100 pt-3" onSubmit={handleAdd}>
 					<div className="flex flex-col gap-1 flex-1 min-w-0">
-						<label className="text-xs font-medium text-slate-700">Rol</label>
-						<select
-							className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
-							onChange={(e) => setNewRoleId(Number(e.target.value))}
-							value={newRoleId}>
-							{roles.map((r) => (
-								<option key={r.id} value={r.id}>
-									{r.name}
-								</option>
-							))}
-						</select>
-					</div>
-					<div className="flex flex-col gap-1 flex-1 min-w-0">
 						<label className="text-xs font-medium text-slate-700">Klasör yolu</label>
 						<input
 							className="rounded-lg border border-slate-300 px-2 py-1.5 text-sm"
@@ -705,7 +720,7 @@ function FileAccessModal({ project, onClose }: { project: Project; onClose: () =
 					</label>
 					<button
 						className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-						disabled={isAdding || !newFolderPath.trim() || newRoleId === ""}
+						disabled={isAdding || !newFolderPath.trim() || selectedRoleId === ""}
 						type="submit">
 						{isAdding ? "..." : "Ekle"}
 					</button>
@@ -1031,6 +1046,7 @@ export function ManagerDashboard() {
 				</div>
 
 				{activeTab === "users" && <UsersPage token={user.token} />}
+				{activeTab === "roles" && <RolesPage token={user.token} />}
 				{activeTab === "audit" && <AuditPage token={user.token} />}
 				{activeTab === "documents" && <DocumentsPage token={user.token} />}
 
