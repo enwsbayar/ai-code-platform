@@ -44,10 +44,26 @@ export interface ProjectFolder {
 	has_exception?: boolean
 }
 
+export interface PathIssue {
+	id: number
+	file_path: string
+	description: string
+	old_text: string
+	new_text: string
+}
+
 export interface OrganizeResult {
 	status: "already_organized" | "organized"
 	moved: { name: string; to: "FRONTEND" | "BACKEND" }[]
 	unclassified: string[]
+	path_issues?: PathIssue[]
+}
+
+export interface PathFixResult {
+	file_path: string
+	old_text: string
+	status: "applied" | "skipped"
+	reason?: string
 }
 
 export interface Project {
@@ -181,6 +197,13 @@ export const api = {
 
 	deleteProject: (projectId: number, token: string) =>
 		request<{ message: string }>(`/projects/${projectId}`, { method: "DELETE" }, token),
+
+	applyPathFixes: (projectId: number, fixes: Omit<PathIssue, "id" | "description">[], token: string) =>
+		request<{ results: PathFixResult[] }>(
+			`/projects/${projectId}/apply-path-fixes`,
+			{ method: "POST", body: JSON.stringify({ fixes }) },
+			token,
+		),
 
 	pendingRequests: (token: string) => request<PendingPermissionRequest[]>("/permission-requests/pending", {}, token),
 
