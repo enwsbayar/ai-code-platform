@@ -44,10 +44,42 @@ export interface ProjectFolder {
 	has_exception?: boolean
 }
 
+export interface PathIssue {
+	id: number
+	file_path: string
+	description: string
+	old_text: string
+	new_text: string
+}
+
 export interface OrganizeResult {
 	status: "already_organized" | "organized"
 	moved: { name: string; to: "FRONTEND" | "BACKEND" }[]
 	unclassified: string[]
+	path_issues?: PathIssue[]
+}
+
+export interface PathFixResult {
+	file_path: string
+	old_text: string
+	status: "applied" | "skipped"
+	reason?: string
+}
+
+export interface ClassificationItem {
+	name: string
+	destination: "FRONTEND" | "BACKEND" | "belirsiz"
+	reason: string
+}
+
+export interface ClassificationDecision {
+	name: string
+	destination: "FRONTEND" | "BACKEND" | "belirsiz"
+}
+
+export interface PlanImportResult {
+	status: "already_organized" | "needs_review"
+	items: ClassificationItem[]
 }
 
 export interface Project {
@@ -172,10 +204,39 @@ export const api = {
 
 	listProjects: (token: string) => request<Project[]>("/projects", {}, token),
 
-	createProject: (name: string, token: string, sourcePath?: string) =>
+	planImport: (sourcePath: string, token: string) =>
+		request<PlanImportResult>(
+			"/projects/plan-import",
+			{ method: "POST", body: JSON.stringify({ source_path: sourcePath }) },
+			token,
+		),
+
+	createProject: (
+		name: string,
+		token: string,
+		sourcePath?: string,
+		classificationDecisions?: ClassificationDecision[],
+	) =>
 		request<Project>(
 			"/projects",
-			{ method: "POST", body: JSON.stringify({ name, source_path: sourcePath ?? null }) },
+			{
+				method: "POST",
+				body: JSON.stringify({
+					name,
+					source_path: sourcePath ?? null,
+					classification_decisions: classificationDecisions ?? null,
+				}),
+			},
+			token,
+		),
+
+	deleteProject: (projectId: number, token: string) =>
+		request<{ message: string }>(`/projects/${projectId}`, { method: "DELETE" }, token),
+
+	applyPathFixes: (projectId: number, fixes: Omit<PathIssue, "id" | "description">[], token: string) =>
+		request<{ results: PathFixResult[] }>(
+			`/projects/${projectId}/apply-path-fixes`,
+			{ method: "POST", body: JSON.stringify({ fixes }) },
 			token,
 		),
 

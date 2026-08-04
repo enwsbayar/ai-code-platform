@@ -1,7 +1,26 @@
-import { BellIcon, CheckIcon, ExternalLinkIcon, FolderIcon, LoaderCircleIcon, LogOutIcon, PlusIcon, UserPlusIcon, XIcon } from "lucide-react"
+import {
+	BellIcon,
+	CheckIcon,
+	ExternalLinkIcon,
+	FolderIcon,
+	LoaderCircleIcon,
+	LogOutIcon,
+	PlusIcon,
+	Trash2Icon,
+	UserPlusIcon,
+	XIcon,
+} from "lucide-react"
 import { useEffect, useState } from "react"
 import { useAuth } from "../context/AuthContext"
-import { api, type PendingPermissionRequest, type Project, type UserItem } from "../lib/api"
+import {
+	api,
+	type ClassificationDecision,
+	type ClassificationItem,
+	type PathFixResult,
+	type PendingPermissionRequest,
+	type Project,
+	type UserItem,
+} from "../lib/api"
 import { openProjectInVSCode } from "../lib/vscode"
 import { AuditPage } from "./AuditPage"
 import { DocumentsPage } from "./DocumentsPage"
@@ -35,16 +54,60 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 	const [isSubmitting, setIsSubmitting] = useState(false)
 	const [error, setError] = useState<string | undefined>(undefined)
 	const [createdProject, setCreatedProject] = useState<Project | null>(null)
+	const [selectedIssueIds, setSelectedIssueIds] = useState<Set<number>>(new Set())
+	const [isApplyingFixes, setIsApplyingFixes] = useState(false)
+	const [applyResults, setApplyResults] = useState<PathFixResult[] | null>(null)
+	// LLM'in siniflandirma onerisi (import akisi) - manager onaylayana/duzenleyene
+	// kadar HICBIR dosya tasinmaz (bkz. backend/llm_organizer.py).
+	const [classificationItems, setClassificationItems] = useState<ClassificationItem[] | null>(null)
+	const [decisions, setDecisions] = useState<Record<string, "FRONTEND" | "BACKEND" | "belirsiz">>({})
+	const [isPlanning, setIsPlanning] = useState(false)
+	const [alreadyOrganizedNotice, setAlreadyOrganizedNotice] = useState(false)
 
-	const handleSubmit = async (e: React.FormEvent) => {
-		e.preventDefault()
-		if (!name.trim() || !user || (mode === "import" && !sourcePath.trim())) {
-			return
+	const toggleIssue = (id: number) => {
+		setSelectedIssueIds((prev) => {
+			const next = new Set(prev)
+			if (next.has(id)) {
+				next.delete(id)
+			} else {
+				next.add(id)
+			}
+			return next
+		})
+	}
+
+	const handleApplyFixes = async () => {
+		if (!user || !createdProject) return
+		const issues = createdProject.organize_result?.path_issues ?? []
+		const selected = issues.filter((i) => selectedIssueIds.has(i.id))
+		if (selected.length === 0) return
+		setIsApplyingFixes(true)
+		try {
+			const { results } = await api.applyPathFixes(
+				createdProject.id,
+				selected.map((i) => ({ file_path: i.file_path, old_text: i.old_text, new_text: i.new_text })),
+				user.token,
+			)
+			setApplyResults(results)
+			setSelectedIssueIds(new Set())
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Düzeltmeler uygulanamadı.")
+		} finally {
+			setIsApplyingFixes(false)
 		}
+	}
+
+	const createProjectNow = async (classificationDecisions?: ClassificationDecision[]) => {
+		if (!user) return
 		setIsSubmitting(true)
 		setError(undefined)
 		try {
-			const project = await api.createProject(name.trim(), user.token, mode === "import" ? sourcePath.trim() : undefined)
+			const project = await api.createProject(
+				name.trim(),
+				user.token,
+				mode === "import" ? sourcePath.trim() : undefined,
+				classificationDecisions,
+			)
 			if (project.organize_result && project.organize_result.status === "organized") {
 				setCreatedProject(project)
 			} else {
@@ -57,13 +120,143 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 		}
 	}
 
-	if (createdProject) {
-		const result = createdProject.organize_result!
+	const handleSubmit = async (e: React.FormEvent) => {
+		e.preventDefault()
+		if (!name.trim() || !user || (mode === "import" && !sourcePath.trim())) {
+			return
+		}
+
+		if (mode === "new") {
+			await createProjectNow()
+			return
+		}
+
+		// import: once LLM'den plan iste - hicbir dosya bu asamada tasinmiyor.
+		setIsPlanning(true)
+		setError(undefined)
+		try {
+			const plan = await api.planImport(sourcePath.trim(), user.token)
+			if (plan.status === "already_organized") {
+				// Hicbir sey siniflandirilmiyor (FRONTEND/BACKEND zaten var) ama
+				// yine de manager'a acikca sorup onay istiyoruz - sessizce devam
+				// etmiyoruz.
+				setAlreadyOrganizedNotice(true)
+				return
+			}
+			setClassificationItems(plan.items)
+			setDecisions(Object.fromEntries(plan.items.map((i) => [i.name, i.destination])))
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Sınıflandırma planı alınamadı.")
+		} finally {
+			setIsPlanning(false)
+		}
+	}
+
+	const handleConfirmClassification = async () => {
+		if (!classificationItems) return
+		const classificationDecisions = classificationItems.map((i) => ({
+			name: i.name,
+			destination: decisions[i.name] ?? i.destination,
+		}))
+		await createProjectNow(classificationDecisions)
+	}
+
+	if (alreadyOrganizedNotice && !createdProject) {
 		return (
 			<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
 				<div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+					<h2 className="text-base font-semibold text-slate-900 mb-2">Klasör Zaten Organize Edilmiş</h2>
+					<p className="text-sm text-slate-600 mb-4">
+						"{sourcePath.trim()}" klasöründe hem FRONTEND/ hem BACKEND/ zaten var, LLM'e sınıflandırma
+						sorulmadı. Devam edilsin mi?
+					</p>
+					{error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+					<div className="flex justify-end gap-2">
+						<button
+							className="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100"
+							onClick={onClose}
+							type="button">
+							İptal
+						</button>
+						<button
+							className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+							disabled={isSubmitting}
+							onClick={() => createProjectNow()}
+							type="button">
+							{isSubmitting ? "Oluşturuluyor..." : "Devam Et"}
+						</button>
+					</div>
+				</div>
+			</div>
+		)
+	}
+
+	if (classificationItems && !createdProject) {
+		return (
+			<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+				<div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+					<h2 className="text-base font-semibold text-slate-900 mb-1">Sınıflandırma Önerisi (LLM)</h2>
+					<p className="text-xs text-slate-500 mb-4">
+						Her giriş için hedefi kontrol edin, gerekirse değiştirin. Onaylamadığınız/"Belirsiz" bırakılan
+						girişler workspace kökünde olduğu gibi kalır.
+					</p>
+
+					<div className="flex flex-col gap-2 max-h-80 overflow-y-auto mb-4">
+						{classificationItems.map((item) => (
+							<div className="rounded-lg border border-slate-200 p-2 text-xs" key={item.name}>
+								<div className="flex items-center justify-between gap-2">
+									<p className="font-mono text-slate-700 truncate">{item.name}</p>
+									<select
+										className="rounded border border-slate-300 px-2 py-1 text-xs"
+										onChange={(e) =>
+											setDecisions((prev) => ({
+												...prev,
+												[item.name]: e.target.value as "FRONTEND" | "BACKEND" | "belirsiz",
+											}))
+										}
+										value={decisions[item.name] ?? item.destination}>
+										<option value="FRONTEND">FRONTEND</option>
+										<option value="BACKEND">BACKEND</option>
+										<option value="belirsiz">Taşıma (belirsiz)</option>
+									</select>
+								</div>
+								{item.reason && <p className="text-slate-500 mt-1">{item.reason}</p>}
+							</div>
+						))}
+					</div>
+
+					{error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+
+					<div className="flex justify-end gap-2">
+						<button
+							className="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100"
+							onClick={onClose}
+							type="button">
+							İptal
+						</button>
+						<button
+							className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+							disabled={isSubmitting}
+							onClick={handleConfirmClassification}
+							type="button">
+							{isSubmitting ? "Oluşturuluyor..." : "Onayla ve Oluştur"}
+						</button>
+					</div>
+				</div>
+			</div>
+		)
+	}
+
+	if (createdProject) {
+		const result = createdProject.organize_result!
+		const issues = result.path_issues ?? []
+		const allSelected = issues.length > 0 && selectedIssueIds.size === issues.length
+
+		return (
+			<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+				<div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
 					<h2 className="text-base font-semibold text-slate-900 mb-3">Klasör Organize Edildi</h2>
-					<div className="flex flex-col gap-2 text-sm text-slate-600 mb-4 max-h-64 overflow-y-auto">
+					<div className="flex flex-col gap-2 text-sm text-slate-600 mb-4 max-h-48 overflow-y-auto">
 						{result.moved.length > 0 && (
 							<div>
 								<p className="font-medium text-slate-700">Taşınanlar:</p>
@@ -90,7 +283,73 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 							<p>Klasörde ayrıştırılacak bir içerik bulunamadı.</p>
 						)}
 					</div>
-					<div className="flex justify-end">
+
+					{issues.length > 0 && (
+						<div className="mb-4 border-t border-slate-100 pt-3">
+							<div className="flex items-center justify-between mb-2">
+								<p className="text-sm font-medium text-slate-700">
+									Taşıma nedeniyle bozulmuş olabilecek path'ler (LLM analizi)
+								</p>
+								<button
+									className="text-xs text-indigo-600 hover:underline"
+									onClick={() =>
+										setSelectedIssueIds(allSelected ? new Set() : new Set(issues.map((i) => i.id)))
+									}
+									type="button">
+									{allSelected ? "Hiçbirini seçme" : "Hepsini seç"}
+								</button>
+							</div>
+							<div className="flex flex-col gap-2 max-h-56 overflow-y-auto">
+								{issues.map((issue) => {
+									const applied = applyResults?.find(
+										(r) => r.file_path === issue.file_path && r.old_text === issue.old_text,
+									)
+									return (
+										<label
+											className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-xs"
+											key={issue.id}>
+											<input
+												checked={selectedIssueIds.has(issue.id)}
+												className="mt-0.5 accent-indigo-600"
+												disabled={Boolean(applied)}
+												onChange={() => toggleIssue(issue.id)}
+												type="checkbox"
+											/>
+											<div className="min-w-0">
+												<p className="font-mono text-slate-500 truncate">{issue.file_path}</p>
+												<p className="text-slate-700">{issue.description}</p>
+												<p className="text-red-600 line-through truncate">{issue.old_text}</p>
+												<p className="text-emerald-700 truncate">{issue.new_text}</p>
+												{applied && (
+													<p
+														className={
+															applied.status === "applied"
+																? "text-emerald-600 font-medium mt-0.5"
+																: "text-amber-600 font-medium mt-0.5"
+														}>
+														{applied.status === "applied" ? "✓ Uygulandı" : `Atlandı: ${applied.reason}`}
+													</p>
+												)}
+											</div>
+										</label>
+									)
+								})}
+							</div>
+						</div>
+					)}
+
+					{error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+
+					<div className="flex justify-end gap-2">
+						{issues.length > 0 && (
+							<button
+								className="rounded-lg px-3 py-2 text-sm font-medium text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
+								disabled={isApplyingFixes || selectedIssueIds.size === 0}
+								onClick={handleApplyFixes}
+								type="button">
+								{isApplyingFixes ? "Uygulanıyor..." : `Seçilenleri Uygula (${selectedIssueIds.size})`}
+							</button>
+						)}
 						<button
 							className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
 							onClick={() => onCreated(createdProject)}
@@ -172,9 +431,15 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 						</button>
 						<button
 							className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-							disabled={isSubmitting || !name.trim() || (mode === "import" && !sourcePath.trim())}
+							disabled={isSubmitting || isPlanning || !name.trim() || (mode === "import" && !sourcePath.trim())}
 							type="submit">
-							{isSubmitting ? "Oluşturuluyor..." : mode === "import" ? "İçe Aktar" : "Oluştur"}
+							{isSubmitting
+								? "Oluşturuluyor..."
+								: isPlanning
+									? "Analiz ediliyor (LLM)..."
+									: mode === "import"
+										? "İçe Aktar"
+										: "Oluştur"}
 						</button>
 					</div>
 				</form>
@@ -260,6 +525,61 @@ function AddMemberModal({
 						</button>
 					</div>
 				</form>
+			</div>
+		</div>
+	)
+}
+
+function DeleteProjectModal({
+	project,
+	onClose,
+	onDeleted,
+}: {
+	project: Project
+	onClose: () => void
+	onDeleted: () => void
+}) {
+	const { user } = useAuth()
+	const [isSubmitting, setIsSubmitting] = useState(false)
+	const [error, setError] = useState<string | undefined>(undefined)
+
+	const handleDelete = async () => {
+		if (!user) return
+		setIsSubmitting(true)
+		setError(undefined)
+		try {
+			await api.deleteProject(project.id, user.token)
+			onDeleted()
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Proje silinemedi.")
+			setIsSubmitting(false)
+		}
+	}
+
+	return (
+		<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+			<div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+				<h2 className="text-base font-semibold text-slate-900 mb-1">Projeyi Sil</h2>
+				<p className="text-sm text-slate-500 mb-4">
+					<span className="font-medium text-slate-700">{project.name}</span> silinecek. Üyelik, izin ve dosya izin
+					kayıtları kaldırılır — ama workspace'teki fiziksel klasör <span className="font-medium">silinmez</span>.
+					Bu işlem geri alınamaz.
+				</p>
+
+				{error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+
+				<div className="flex justify-end gap-2">
+					<button className="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100" onClick={onClose} type="button">
+						İptal
+					</button>
+					<button
+						className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+						disabled={isSubmitting}
+						onClick={handleDelete}
+						type="button">
+						{isSubmitting ? "Siliniyor..." : "Sil"}
+					</button>
+				</div>
 			</div>
 		</div>
 	)
@@ -422,6 +742,7 @@ export function ManagerDashboard() {
 	const [showNotifications, setShowNotifications] = useState(false)
 	const [approvingRequest, setApprovingRequest] = useState<PendingPermissionRequest | null>(null)
 	const [addMemberProject, setAddMemberProject] = useState<Project | null>(null)
+	const [deletingProject, setDeletingProject] = useState<Project | null>(null)
 	const [activeTab, setActiveTab] = useState<Tab>("projects")
 
 	const loadData = async () => {
@@ -570,6 +891,12 @@ export function ManagerDashboard() {
 												<ExternalLinkIcon className="size-3.5" />
 												VS Code'da Aç
 											</button>
+											<button
+												className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 border border-transparent"
+												onClick={() => setDeletingProject(p)}
+												type="button">
+												<Trash2Icon className="size-3.5" />
+											</button>
 										</div>
 									</div>
 								))}
@@ -597,6 +924,17 @@ export function ManagerDashboard() {
 					}}
 					onClose={() => setAddMemberProject(null)}
 					project={addMemberProject}
+				/>
+			)}
+
+			{deletingProject && (
+				<DeleteProjectModal
+					onClose={() => setDeletingProject(null)}
+					onDeleted={() => {
+						setProjects((prev) => prev.filter((p) => p.id !== deletingProject.id))
+						setDeletingProject(null)
+					}}
+					project={deletingProject}
 				/>
 			)}
 

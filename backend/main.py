@@ -1,5 +1,6 @@
 import os
 import json
+import ipaddress
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from fastapi import FastAPI, HTTPException, Header, Depends, Request
@@ -13,7 +14,8 @@ import psycopg2
 from database import get_connection
 from auth import verify_password, create_access_token, hash_password, decode_token
 from email_service import generate_code, send_verification_code
-from project_organizer import organize_project
+from llm_organizer import plan_classification, apply_classification
+from path_analyzer import analyze_path_issues, apply_path_fixes
 
 SELF_ASSIGNABLE_ROLES = {"frontend", "backend"}
 CODE_EXPIRY_MINUTES = 10
@@ -55,6 +57,23 @@ def _host_join(root: str, name: str) -> str:
     if "\\" in root or (len(root) > 1 and root[1] == ":"):
         return str(PureWindowsPath(root) / name)
     return str(PurePosixPath(root) / name)
+
+def _container_path_from_workspace(workspace_path: str) -> Path:
+    """workspace_path (DB'de host-native tam yol) -> bu surecin kendi dosya
+    sistemi gorunumunde (WORKSPACE_ROOT altinda) karsilik gelen yol.
+    provisioning.py'deki _local_workspace_path ile ayni mantik (HOST_WORKSPACE_ROOT
+    onekini soyup WORKSPACE_ROOT'a ekler) - burada da apply_path_fixes'in dosyalari
+    bu surecin GERCEKTEN erisebildigi bir yoldan okuyup yazabilmesi icin gerekli.
+    """
+    if "\\" in HOST_WORKSPACE_ROOT or (len(HOST_WORKSPACE_ROOT) > 1 and HOST_WORKSPACE_ROOT[1] == ":"):
+        host_root = PureWindowsPath(HOST_WORKSPACE_ROOT)
+        host_path = PureWindowsPath(workspace_path)
+    else:
+        host_root = PurePosixPath(HOST_WORKSPACE_ROOT)
+        host_path = PurePosixPath(workspace_path)
+    relative = host_path.relative_to(host_root)
+    return Path(WORKSPACE_ROOT, *relative.parts)
+
 
 def _normalize_rel_path(file_path: Optional[str], workspace_path: Optional[str] = None) -> str:
     """Yetki karsilastirmasi icin dosya yolunu kanonik hale getirir.
@@ -120,9 +139,21 @@ class RequestCodeRequest(BaseModel):
 class OsSessionRequest(BaseModel):
     os_username: str
 
+class ClassificationDecision(BaseModel):
+    name: str
+    destination: str  # "FRONTEND" | "BACKEND" | "belirsiz"
+
+class PlanImportRequest(BaseModel):
+    source_path: str  # WORKSPACE_ROOT'a goreli, zaten var olan bir klasor
+
 class CreateProjectRequest(BaseModel):
     name: str
     source_path: Optional[str] = None  # WORKSPACE_ROOT'a goreli, zaten var olan bir klasor (Yapilacaklar 2)
+    # source_path verildiyse ve klasor henuz FRONTEND/BACKEND yapisinda degilse
+    # ZORUNLU: once POST /projects/plan-import ile LLM'den plan alinip yoneticiye
+    # gosterilmeli, buraya onaylanan/duzenlenen alt kume gonderilir - hicbir
+    # dosya yonetici onayi olmadan tasinmaz (bkz. llm_organizer.py).
+    classification_decisions: Optional[list[ClassificationDecision]] = None
 
 class CreatePermissionRequest(BaseModel):
     project_id: int
@@ -135,6 +166,14 @@ class ApprovePermissionRequest(BaseModel):
 
 class AddProjectMemberRequest(BaseModel):
     user_id: int
+
+class PathFixItem(BaseModel):
+    file_path: str
+    old_text: str
+    new_text: str
+
+class ApplyPathFixesRequest(BaseModel):
+    fixes: list[PathFixItem]
 
 class CreateUserRequest(BaseModel):
     email: str
@@ -249,12 +288,35 @@ def session_for_os_user(request: OsSessionRequest, http_request: Request):
     #
     # GUVENLIK SINIRI: os_username istek govdesinde duz metin - check_permission'daki
     # ayni riskin (herkes baskasinin kullanici adini gonderip token alabilir) burada
-    # tekrarlanmamasi icin bu uc SADECE gercek loopback baglantilarindan (127.0.0.1)
-    # kabul ediliyor. Sunucu/tek-makine modelinde extension host ile backend ayni
+    # tekrarlanmamasi icin bu uc SADECE ayni host'tan gelen baglantilardan kabul
+    # ediliyor. Sunucu/tek-makine modelinde extension host ile backend ayni
     # makinede calisiyor (bkz. faz3.md sunucu+Remote-SSH modeli) - agdan disaridan
-    # cagrilamaz.
+    # cagrilamaz olmasi hedefleniyor.
+    #
+    # BILINEN SINIRLAMA: backend bu compose kurulumunda Docker container'i icinde
+    # calisiyor - host'tan (localhost:8000 uzerinden, port publish ile) gelen
+    # baglantilar container'in kendi agindan bakinca 127.0.0.1 DEGIL, Docker'in
+    # bridge ag gateway IP'si (172.16.0.0/12 araliginda) olarak gorunuyor (canli
+    # testte 403 ile yakalandi - "sadece localhost" kontrolu kendi host'undan
+    # gelen mesru istekleri de reddediyordu). Docker Desktop (Windows/Mac) NAT
+    # davranisi yuzunden bu IP, gercekten ayni makineden mi yoksa LAN'daki baska
+    # bir makineden mi geldigini container icinden guvenilir bicimde ayirt
+    # edemiyor - bu yuzden bu kontrol su an TAM bir guvenlik siniri DEGIL, sadece
+    # rastgele internet erisimini engelliyor. Gercek coklu-kullanicili/agdan
+    # erisilebilir bir dagitimdan once (Faz 3 sunucu modeli) bu, dosya-tabanli
+    # bir kimlik dogrulamaya (extension host'un OS dosya izinleriyle korunan
+    # yerel bir token dosyasi okumasi) tasinmali - identity.py/NTFS ACL'in zaten
+    # kullandigi ayni "OS izinleri asil sinir" ilkesiyle tutarli olur.
     client_host = http_request.client.host if http_request.client else None
-    if client_host not in ("127.0.0.1", "::1"):
+    is_trusted = False
+    if client_host in ("127.0.0.1", "::1"):
+        is_trusted = True
+    elif client_host:
+        try:
+            is_trusted = ipaddress.ip_address(client_host) in ipaddress.ip_network("172.16.0.0/12")
+        except ValueError:
+            is_trusted = False
+    if not is_trusted:
         raise HTTPException(status_code=403, detail="Bu uç yalnızca localhost'tan çağrılabilir.")
 
     conn = get_connection()
@@ -614,6 +676,19 @@ def list_projects(user: dict = Depends(get_current_user)):
         cursor.close()
         conn.close()
 
+@app.post("/projects/plan-import")
+def plan_project_import(request: PlanImportRequest, user: dict = Depends(require_manager)):
+    # Hicbir dosyaya dokunmaz - sadece LLM'den siniflandirma onerisi doner.
+    # Manager bunu panelde inceleyip/duzenleyip POST /projects'e
+    # classification_decisions olarak geri gonderir (bkz. llm_organizer.py).
+    candidate = Path(WORKSPACE_ROOT, request.source_path).resolve()
+    if not candidate.is_dir():
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{request.source_path}' klasörü workspace içinde bulunamadı.",
+        )
+    return plan_classification(candidate)
+
 @app.post("/projects")
 def create_project(request: CreateProjectRequest, user: dict = Depends(require_manager)):
     conn = get_connection()
@@ -635,10 +710,27 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
                     status_code=400,
                     detail=f"'{request.source_path}' klasoru workspace icinde bulunamadi.",
                 )
-            # Klasor zaten FRONTEND/BACKEND yapisinda degilse kural-tabanli olarak dagit
-            # (Yapilacaklar 3) - DB kayitlarindan once, boylece fiziksel yapi ile
-            # asagida olusturulacak project_folders/role_file_patterns satirlari tutarli olur.
-            organize_result = organize_project(candidate)
+
+            already_organized = (candidate / "FRONTEND").is_dir() and (candidate / "BACKEND").is_dir()
+            if already_organized:
+                organize_result = {"status": "already_organized", "moved": [], "unclassified": []}
+            else:
+                if not request.classification_decisions:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Bu klasör henüz FRONTEND/BACKEND yapısında değil. "
+                               "Önce POST /projects/plan-import ile bir sınıflandırma planı alınmalı.",
+                    )
+                apply_result = apply_classification(
+                    candidate, [d.model_dump() for d in request.classification_decisions]
+                )
+                organize_result = {
+                    "status": "organized",
+                    "moved": apply_result["moved"],
+                    "unclassified": [s["name"] for s in apply_result["skipped"]],
+                }
+                moved_names = [m["name"] for m in apply_result["moved"]]
+                organize_result["path_issues"] = analyze_path_issues(candidate, moved_names)
 
         # container_path: bu surecin kendi dosya sistemi gorunumunde (mkdir icin).
         # workspace_path (DB'ye yazilan, host-native): ingestion/pipeline.py'deki
@@ -707,6 +799,57 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
     finally:
         cursor.close()
         conn.close()
+
+@app.delete("/projects/{project_id}")
+def delete_project(project_id: int, user: dict = Depends(require_manager)):
+    # Yalnizca DB kaydini (ve project_folders/role_file_patterns/permission_requests/
+    # project_members - projects'e ON DELETE CASCADE ile bagli, database/init.sql)
+    # siler. workspace/ altindaki fiziksel klasore DOKUNMAZ - gercek dosyalari
+    # geri donusu olmayan bicimde silmek, hic silmemekten daha kotu bir hata
+    # sinifi (project_organizer.py'deki ayni ilke).
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        # ai_audit_log.project_id CASCADE degil (audit gecmisi kalici olmali) -
+        # projeyi silmeden once o projeye ait kayitlari project_id=NULL'a cekiyoruz,
+        # aksi halde foreign key ihlaliyle DELETE basarisiz olurdu.
+        cursor.execute("UPDATE ai_audit_log SET project_id = NULL WHERE project_id = %s", (project_id,))
+        cursor.execute("DELETE FROM projects WHERE id = %s", (project_id,))
+        conn.commit()
+
+        return {"message": "Proje silindi. Workspace'teki fiziksel klasör silinmedi."}
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/projects/{project_id}/apply-path-fixes")
+def apply_project_path_fixes(project_id: int, request: ApplyPathFixesRequest, user: dict = Depends(require_manager)):
+    # Manager'in path_analyzer.analyze_path_issues onerilerinden secip onayladigi
+    # alt kumeyi uygular (bkz. path_analyzer.py basligi - hicbir oneri buraya
+    # gelmeden dosyaya YAZILMAZ, secim/onay panelde yapiliyor).
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT workspace_path FROM projects WHERE id = %s", (project_id,))
+        project = cursor.fetchone()
+        if not project or not project["workspace_path"]:
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+    finally:
+        cursor.close()
+        conn.close()
+
+    container_path = _container_path_from_workspace(project["workspace_path"])
+    if not container_path.is_dir():
+        raise HTTPException(status_code=409, detail="Proje workspace klasörü bulunamadı.")
+
+    results = apply_path_fixes(container_path, [f.model_dump() for f in request.fixes])
+    return {"results": results}
 
 @app.get("/permission-requests/mine")
 def list_my_permission_requests(user: dict = Depends(get_current_user)):
