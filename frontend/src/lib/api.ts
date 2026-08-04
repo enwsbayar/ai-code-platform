@@ -66,6 +66,22 @@ export interface PathFixResult {
 	reason?: string
 }
 
+export interface ClassificationItem {
+	name: string
+	destination: "FRONTEND" | "BACKEND" | "belirsiz"
+	reason: string
+}
+
+export interface ClassificationDecision {
+	name: string
+	destination: "FRONTEND" | "BACKEND" | "belirsiz"
+}
+
+export interface PlanImportResult {
+	status: "already_organized" | "needs_review"
+	items: ClassificationItem[]
+}
+
 export interface Project {
 	id: number
 	name: string
@@ -188,10 +204,29 @@ export const api = {
 
 	listProjects: (token: string) => request<Project[]>("/projects", {}, token),
 
-	createProject: (name: string, token: string, sourcePath?: string) =>
+	planImport: (sourcePath: string, token: string) =>
+		request<PlanImportResult>(
+			"/projects/plan-import",
+			{ method: "POST", body: JSON.stringify({ source_path: sourcePath }) },
+			token,
+		),
+
+	createProject: (
+		name: string,
+		token: string,
+		sourcePath?: string,
+		classificationDecisions?: ClassificationDecision[],
+	) =>
 		request<Project>(
 			"/projects",
-			{ method: "POST", body: JSON.stringify({ name, source_path: sourcePath ?? null }) },
+			{
+				method: "POST",
+				body: JSON.stringify({
+					name,
+					source_path: sourcePath ?? null,
+					classification_decisions: classificationDecisions ?? null,
+				}),
+			},
 			token,
 		),
 

@@ -14,7 +14,7 @@ import psycopg2
 from database import get_connection
 from auth import verify_password, create_access_token, hash_password, decode_token
 from email_service import generate_code, send_verification_code
-from project_organizer import organize_project
+from llm_organizer import plan_classification, apply_classification
 from path_analyzer import analyze_path_issues, apply_path_fixes
 
 SELF_ASSIGNABLE_ROLES = {"frontend", "backend"}
@@ -139,9 +139,21 @@ class RequestCodeRequest(BaseModel):
 class OsSessionRequest(BaseModel):
     os_username: str
 
+class ClassificationDecision(BaseModel):
+    name: str
+    destination: str  # "FRONTEND" | "BACKEND" | "belirsiz"
+
+class PlanImportRequest(BaseModel):
+    source_path: str  # WORKSPACE_ROOT'a goreli, zaten var olan bir klasor
+
 class CreateProjectRequest(BaseModel):
     name: str
     source_path: Optional[str] = None  # WORKSPACE_ROOT'a goreli, zaten var olan bir klasor (Yapilacaklar 2)
+    # source_path verildiyse ve klasor henuz FRONTEND/BACKEND yapisinda degilse
+    # ZORUNLU: once POST /projects/plan-import ile LLM'den plan alinip yoneticiye
+    # gosterilmeli, buraya onaylanan/duzenlenen alt kume gonderilir - hicbir
+    # dosya yonetici onayi olmadan tasinmaz (bkz. llm_organizer.py).
+    classification_decisions: Optional[list[ClassificationDecision]] = None
 
 class CreatePermissionRequest(BaseModel):
     project_id: int
@@ -664,6 +676,19 @@ def list_projects(user: dict = Depends(get_current_user)):
         cursor.close()
         conn.close()
 
+@app.post("/projects/plan-import")
+def plan_project_import(request: PlanImportRequest, user: dict = Depends(require_manager)):
+    # Hicbir dosyaya dokunmaz - sadece LLM'den siniflandirma onerisi doner.
+    # Manager bunu panelde inceleyip/duzenleyip POST /projects'e
+    # classification_decisions olarak geri gonderir (bkz. llm_organizer.py).
+    candidate = Path(WORKSPACE_ROOT, request.source_path).resolve()
+    if not candidate.is_dir():
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{request.source_path}' klasörü workspace içinde bulunamadı.",
+        )
+    return plan_classification(candidate)
+
 @app.post("/projects")
 def create_project(request: CreateProjectRequest, user: dict = Depends(require_manager)):
     conn = get_connection()
@@ -685,13 +710,25 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
                     status_code=400,
                     detail=f"'{request.source_path}' klasoru workspace icinde bulunamadi.",
                 )
-            # Klasor zaten FRONTEND/BACKEND yapisinda degilse kural-tabanli olarak dagit
-            # (Yapilacaklar 3) - DB kayitlarindan once, boylece fiziksel yapi ile
-            # asagida olusturulacak project_folders/role_file_patterns satirlari tutarli olur.
-            organize_result = organize_project(candidate)
-            if organize_result["status"] == "organized":
-                # Sadece gercekten bir tasima olduysa analiz et - "already_organized"
-                # durumunda hicbir path degismedi, kirilacak bir sey yok.
+
+            already_organized = (candidate / "FRONTEND").is_dir() and (candidate / "BACKEND").is_dir()
+            if already_organized:
+                organize_result = {"status": "already_organized", "moved": [], "unclassified": []}
+            else:
+                if not request.classification_decisions:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Bu klasör henüz FRONTEND/BACKEND yapısında değil. "
+                               "Önce POST /projects/plan-import ile bir sınıflandırma planı alınmalı.",
+                    )
+                apply_result = apply_classification(
+                    candidate, [d.model_dump() for d in request.classification_decisions]
+                )
+                organize_result = {
+                    "status": "organized",
+                    "moved": apply_result["moved"],
+                    "unclassified": [s["name"] for s in apply_result["skipped"]],
+                }
                 organize_result["path_issues"] = analyze_path_issues(candidate)
 
         # container_path: bu surecin kendi dosya sistemi gorunumunde (mkdir icin).

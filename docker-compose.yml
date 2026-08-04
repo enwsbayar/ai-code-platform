@@ -48,6 +48,11 @@ services:
       # (canli testte "qdrant" hostname'i cozulemedi - rag_qdrant kullanilirken bu
       # compose'un kendi qdrant servisi hic ayaga kalkmamisti, DNS kaydi da yoktu).
       QDRANT_HOST: host.docker.internal
+      # path_analyzer.py/llm_organizer.py'nin varsayilani (11435) rag-platform'un
+      # ayri bir CPU-only generation sunucusu varsayimina dayaniyor - bu makinede
+      # oyle bir ikinci sunucu yok, tek Ollama 11434'te calisiyor ve qwen2.5-coder:3b
+      # zaten orada yukleniyor. QDRANT_HOST ile ayni sebepten "host.docker.internal".
+      OLLAMA_LLM_HOST: http://host.docker.internal:11434
       # hook-scripts/*.ps1|.sh'i KOPYALAMAK icin (provisioning.py, GET /projects/{id}/launch
       # container icinden cagirdiginda) - backend'in Docker build context'i yalnizca
       # ./backend, hook-scripts/ container'da baska turlu hic mevcut olmaz (canli
