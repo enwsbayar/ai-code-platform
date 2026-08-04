@@ -51,6 +51,37 @@ async function apiCheckSession(token: string): Promise<boolean> {
 	}
 }
 
+interface OsSessionResponse {
+	access_token: string
+}
+
+// Parolasiz oto-giris: extension host bu makinenin gercek OS kullanicisini
+// HTML'e gomdu (bkz. WebviewProvider.ts, window.__CLINE_OS_USERNAME__).
+// Backend bunu yalnizca (a) o OS kullanicisiyla eslenmis bir hesap varsa VE
+// (b) o hesabin panelde aktif bir oturumu varsa kabul ediyor (bkz.
+// backend/main.py POST /auth/session-for-os-user) - eslenmemis ya da panel
+// oturumu kapali oldugunda 401 doner, bu durumda normal giris ekranina dusuyoruz.
+async function apiSessionForOsUser(): Promise<string | undefined> {
+	const osUsername = (window as { __CLINE_OS_USERNAME__?: string }).__CLINE_OS_USERNAME__
+	if (!osUsername) {
+		return undefined
+	}
+	try {
+		const response = await fetch("http://localhost:8000/auth/session-for-os-user", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ os_username: osUsername }),
+		})
+		if (!response.ok) {
+			return undefined
+		}
+		const data: OsSessionResponse = await response.json()
+		return data.access_token
+	} catch {
+		return undefined
+	}
+}
+
 async function apiLogout(token: string): Promise<void> {
 	try {
 		await fetch("http://localhost:8000/auth/logout", {
@@ -109,6 +140,17 @@ export function EnterpriseAuthProvider({ children }: { children: ReactNode }) {
 	useEffect(() => {
 		const stored = localStorage.getItem(TOKEN_STORAGE_KEY)
 		if (!stored) {
+			// Hic giris yapilmamis (bu webview'da token yok) - panelden zaten
+			// giris yapilmis olabilir, OS kullanici adi uzerinden parolasiz
+			// oto-giris dene. Basarisiz olursa (eslenmemis / panel oturumu
+			// kapali) normal giris ekraninda kaliriz, sessizce.
+			apiSessionForOsUser().then((token) => {
+				if (token) {
+					tokenRef.current = token
+					localStorage.setItem(TOKEN_STORAGE_KEY, token)
+					setIsAuthenticated(true)
+				}
+			})
 			return
 		}
 		tokenRef.current = stored
@@ -122,12 +164,22 @@ export function EnterpriseAuthProvider({ children }: { children: ReactNode }) {
 		})
 	}, [])
 
-	// Panel oturumu kapanirsa (baska bir yerden - web panelinden - cikis
-	// yapildiysa) bunu yakalayip Cline'in kendi giris ekranina donmesini
-	// saglar. Yalnizca zaten giris yapilmisken calisir.
+	// Giris yapilmamisken: panelden az once giris yapilmis olabilir (biz acilista
+	// bir kez denedik ama o an panel oturumu henuz yoktu) - periyodik olarak
+	// tekrar oto-giris dene. Giris yapilmisken: panel oturumu kapanirsa (baska
+	// bir yerden - web panelinden - cikis yapildiysa) bunu yakalayip Cline'in
+	// kendi giris ekranina donmesini saglar. Iki yon de ayni 30sn'lik ritimde.
 	useEffect(() => {
 		if (!isAuthenticated) {
-			return
+			const interval = setInterval(async () => {
+				const token = await apiSessionForOsUser()
+				if (token) {
+					tokenRef.current = token
+					localStorage.setItem(TOKEN_STORAGE_KEY, token)
+					setIsAuthenticated(true)
+				}
+			}, SESSION_POLL_MS)
+			return () => clearInterval(interval)
 		}
 		const interval = setInterval(async () => {
 			const token = tokenRef.current
