@@ -12,7 +12,15 @@ import {
 } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useAuth } from "../context/AuthContext"
-import { api, type PathFixResult, type PendingPermissionRequest, type Project, type UserItem } from "../lib/api"
+import {
+	api,
+	type ClassificationDecision,
+	type ClassificationItem,
+	type PathFixResult,
+	type PendingPermissionRequest,
+	type Project,
+	type UserItem,
+} from "../lib/api"
 import { openProjectInVSCode } from "../lib/vscode"
 import { AuditPage } from "./AuditPage"
 import { DocumentsPage } from "./DocumentsPage"
@@ -49,6 +57,11 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 	const [selectedIssueIds, setSelectedIssueIds] = useState<Set<number>>(new Set())
 	const [isApplyingFixes, setIsApplyingFixes] = useState(false)
 	const [applyResults, setApplyResults] = useState<PathFixResult[] | null>(null)
+	// LLM'in siniflandirma onerisi (import akisi) - manager onaylayana/duzenleyene
+	// kadar HICBIR dosya tasinmaz (bkz. backend/llm_organizer.py).
+	const [classificationItems, setClassificationItems] = useState<ClassificationItem[] | null>(null)
+	const [decisions, setDecisions] = useState<Record<string, "FRONTEND" | "BACKEND" | "belirsiz">>({})
+	const [isPlanning, setIsPlanning] = useState(false)
 
 	const toggleIssue = (id: number) => {
 		setSelectedIssueIds((prev) => {
@@ -83,15 +96,17 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 		}
 	}
 
-	const handleSubmit = async (e: React.FormEvent) => {
-		e.preventDefault()
-		if (!name.trim() || !user || (mode === "import" && !sourcePath.trim())) {
-			return
-		}
+	const createProjectNow = async (classificationDecisions?: ClassificationDecision[]) => {
+		if (!user) return
 		setIsSubmitting(true)
 		setError(undefined)
 		try {
-			const project = await api.createProject(name.trim(), user.token, mode === "import" ? sourcePath.trim() : undefined)
+			const project = await api.createProject(
+				name.trim(),
+				user.token,
+				mode === "import" ? sourcePath.trim() : undefined,
+				classificationDecisions,
+			)
 			if (project.organize_result && project.organize_result.status === "organized") {
 				setCreatedProject(project)
 			} else {
@@ -102,6 +117,100 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 		} finally {
 			setIsSubmitting(false)
 		}
+	}
+
+	const handleSubmit = async (e: React.FormEvent) => {
+		e.preventDefault()
+		if (!name.trim() || !user || (mode === "import" && !sourcePath.trim())) {
+			return
+		}
+
+		if (mode === "new") {
+			await createProjectNow()
+			return
+		}
+
+		// import: once LLM'den plan iste - hicbir dosya bu asamada tasinmiyor.
+		setIsPlanning(true)
+		setError(undefined)
+		try {
+			const plan = await api.planImport(sourcePath.trim(), user.token)
+			if (plan.status === "already_organized") {
+				await createProjectNow()
+				return
+			}
+			setClassificationItems(plan.items)
+			setDecisions(Object.fromEntries(plan.items.map((i) => [i.name, i.destination])))
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Sınıflandırma planı alınamadı.")
+		} finally {
+			setIsPlanning(false)
+		}
+	}
+
+	const handleConfirmClassification = async () => {
+		if (!classificationItems) return
+		const classificationDecisions = classificationItems.map((i) => ({
+			name: i.name,
+			destination: decisions[i.name] ?? i.destination,
+		}))
+		await createProjectNow(classificationDecisions)
+	}
+
+	if (classificationItems && !createdProject) {
+		return (
+			<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+				<div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
+					<h2 className="text-base font-semibold text-slate-900 mb-1">Sınıflandırma Önerisi (LLM)</h2>
+					<p className="text-xs text-slate-500 mb-4">
+						Her giriş için hedefi kontrol edin, gerekirse değiştirin. Onaylamadığınız/"Belirsiz" bırakılan
+						girişler workspace kökünde olduğu gibi kalır.
+					</p>
+
+					<div className="flex flex-col gap-2 max-h-80 overflow-y-auto mb-4">
+						{classificationItems.map((item) => (
+							<div className="rounded-lg border border-slate-200 p-2 text-xs" key={item.name}>
+								<div className="flex items-center justify-between gap-2">
+									<p className="font-mono text-slate-700 truncate">{item.name}</p>
+									<select
+										className="rounded border border-slate-300 px-2 py-1 text-xs"
+										onChange={(e) =>
+											setDecisions((prev) => ({
+												...prev,
+												[item.name]: e.target.value as "FRONTEND" | "BACKEND" | "belirsiz",
+											}))
+										}
+										value={decisions[item.name] ?? item.destination}>
+										<option value="FRONTEND">FRONTEND</option>
+										<option value="BACKEND">BACKEND</option>
+										<option value="belirsiz">Taşıma (belirsiz)</option>
+									</select>
+								</div>
+								{item.reason && <p className="text-slate-500 mt-1">{item.reason}</p>}
+							</div>
+						))}
+					</div>
+
+					{error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+
+					<div className="flex justify-end gap-2">
+						<button
+							className="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100"
+							onClick={onClose}
+							type="button">
+							İptal
+						</button>
+						<button
+							className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+							disabled={isSubmitting}
+							onClick={handleConfirmClassification}
+							type="button">
+							{isSubmitting ? "Oluşturuluyor..." : "Onayla ve Oluştur"}
+						</button>
+					</div>
+				</div>
+			</div>
+		)
 	}
 
 	if (createdProject) {
@@ -288,9 +397,15 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 						</button>
 						<button
 							className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
-							disabled={isSubmitting || !name.trim() || (mode === "import" && !sourcePath.trim())}
+							disabled={isSubmitting || isPlanning || !name.trim() || (mode === "import" && !sourcePath.trim())}
 							type="submit">
-							{isSubmitting ? "Oluşturuluyor..." : mode === "import" ? "İçe Aktar" : "Oluştur"}
+							{isSubmitting
+								? "Oluşturuluyor..."
+								: isPlanning
+									? "Analiz ediliyor (LLM)..."
+									: mode === "import"
+										? "İçe Aktar"
+										: "Oluştur"}
 						</button>
 					</div>
 				</form>
