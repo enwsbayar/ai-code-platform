@@ -1,5 +1,6 @@
 import os
 import json
+import ipaddress
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from fastapi import FastAPI, HTTPException, Header, Depends, Request
@@ -14,6 +15,7 @@ from database import get_connection
 from auth import verify_password, create_access_token, hash_password, decode_token
 from email_service import generate_code, send_verification_code
 from project_organizer import organize_project
+from path_analyzer import analyze_path_issues, apply_path_fixes
 
 SELF_ASSIGNABLE_ROLES = {"frontend", "backend"}
 CODE_EXPIRY_MINUTES = 10
@@ -55,6 +57,23 @@ def _host_join(root: str, name: str) -> str:
     if "\\" in root or (len(root) > 1 and root[1] == ":"):
         return str(PureWindowsPath(root) / name)
     return str(PurePosixPath(root) / name)
+
+def _container_path_from_workspace(workspace_path: str) -> Path:
+    """workspace_path (DB'de host-native tam yol) -> bu surecin kendi dosya
+    sistemi gorunumunde (WORKSPACE_ROOT altinda) karsilik gelen yol.
+    provisioning.py'deki _local_workspace_path ile ayni mantik (HOST_WORKSPACE_ROOT
+    onekini soyup WORKSPACE_ROOT'a ekler) - burada da apply_path_fixes'in dosyalari
+    bu surecin GERCEKTEN erisebildigi bir yoldan okuyup yazabilmesi icin gerekli.
+    """
+    if "\\" in HOST_WORKSPACE_ROOT or (len(HOST_WORKSPACE_ROOT) > 1 and HOST_WORKSPACE_ROOT[1] == ":"):
+        host_root = PureWindowsPath(HOST_WORKSPACE_ROOT)
+        host_path = PureWindowsPath(workspace_path)
+    else:
+        host_root = PurePosixPath(HOST_WORKSPACE_ROOT)
+        host_path = PurePosixPath(workspace_path)
+    relative = host_path.relative_to(host_root)
+    return Path(WORKSPACE_ROOT, *relative.parts)
+
 
 def _normalize_rel_path(file_path: Optional[str], workspace_path: Optional[str] = None) -> str:
     """Yetki karsilastirmasi icin dosya yolunu kanonik hale getirir.
@@ -135,6 +154,14 @@ class ApprovePermissionRequest(BaseModel):
 
 class AddProjectMemberRequest(BaseModel):
     user_id: int
+
+class PathFixItem(BaseModel):
+    file_path: str
+    old_text: str
+    new_text: str
+
+class ApplyPathFixesRequest(BaseModel):
+    fixes: list[PathFixItem]
 
 class CreateUserRequest(BaseModel):
     email: str
@@ -249,12 +276,35 @@ def session_for_os_user(request: OsSessionRequest, http_request: Request):
     #
     # GUVENLIK SINIRI: os_username istek govdesinde duz metin - check_permission'daki
     # ayni riskin (herkes baskasinin kullanici adini gonderip token alabilir) burada
-    # tekrarlanmamasi icin bu uc SADECE gercek loopback baglantilarindan (127.0.0.1)
-    # kabul ediliyor. Sunucu/tek-makine modelinde extension host ile backend ayni
+    # tekrarlanmamasi icin bu uc SADECE ayni host'tan gelen baglantilardan kabul
+    # ediliyor. Sunucu/tek-makine modelinde extension host ile backend ayni
     # makinede calisiyor (bkz. faz3.md sunucu+Remote-SSH modeli) - agdan disaridan
-    # cagrilamaz.
+    # cagrilamaz olmasi hedefleniyor.
+    #
+    # BILINEN SINIRLAMA: backend bu compose kurulumunda Docker container'i icinde
+    # calisiyor - host'tan (localhost:8000 uzerinden, port publish ile) gelen
+    # baglantilar container'in kendi agindan bakinca 127.0.0.1 DEGIL, Docker'in
+    # bridge ag gateway IP'si (172.16.0.0/12 araliginda) olarak gorunuyor (canli
+    # testte 403 ile yakalandi - "sadece localhost" kontrolu kendi host'undan
+    # gelen mesru istekleri de reddediyordu). Docker Desktop (Windows/Mac) NAT
+    # davranisi yuzunden bu IP, gercekten ayni makineden mi yoksa LAN'daki baska
+    # bir makineden mi geldigini container icinden guvenilir bicimde ayirt
+    # edemiyor - bu yuzden bu kontrol su an TAM bir guvenlik siniri DEGIL, sadece
+    # rastgele internet erisimini engelliyor. Gercek coklu-kullanicili/agdan
+    # erisilebilir bir dagitimdan once (Faz 3 sunucu modeli) bu, dosya-tabanli
+    # bir kimlik dogrulamaya (extension host'un OS dosya izinleriyle korunan
+    # yerel bir token dosyasi okumasi) tasinmali - identity.py/NTFS ACL'in zaten
+    # kullandigi ayni "OS izinleri asil sinir" ilkesiyle tutarli olur.
     client_host = http_request.client.host if http_request.client else None
-    if client_host not in ("127.0.0.1", "::1"):
+    is_trusted = False
+    if client_host in ("127.0.0.1", "::1"):
+        is_trusted = True
+    elif client_host:
+        try:
+            is_trusted = ipaddress.ip_address(client_host) in ipaddress.ip_network("172.16.0.0/12")
+        except ValueError:
+            is_trusted = False
+    if not is_trusted:
         raise HTTPException(status_code=403, detail="Bu uç yalnızca localhost'tan çağrılabilir.")
 
     conn = get_connection()
@@ -639,6 +689,10 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
             # (Yapilacaklar 3) - DB kayitlarindan once, boylece fiziksel yapi ile
             # asagida olusturulacak project_folders/role_file_patterns satirlari tutarli olur.
             organize_result = organize_project(candidate)
+            if organize_result["status"] == "organized":
+                # Sadece gercekten bir tasima olduysa analiz et - "already_organized"
+                # durumunda hicbir path degismedi, kirilacak bir sey yok.
+                organize_result["path_issues"] = analyze_path_issues(candidate)
 
         # container_path: bu surecin kendi dosya sistemi gorunumunde (mkdir icin).
         # workspace_path (DB'ye yazilan, host-native): ingestion/pipeline.py'deki
@@ -735,6 +789,29 @@ def delete_project(project_id: int, user: dict = Depends(require_manager)):
     finally:
         cursor.close()
         conn.close()
+
+@app.post("/projects/{project_id}/apply-path-fixes")
+def apply_project_path_fixes(project_id: int, request: ApplyPathFixesRequest, user: dict = Depends(require_manager)):
+    # Manager'in path_analyzer.analyze_path_issues onerilerinden secip onayladigi
+    # alt kumeyi uygular (bkz. path_analyzer.py basligi - hicbir oneri buraya
+    # gelmeden dosyaya YAZILMAZ, secim/onay panelde yapiliyor).
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT workspace_path FROM projects WHERE id = %s", (project_id,))
+        project = cursor.fetchone()
+        if not project or not project["workspace_path"]:
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+    finally:
+        cursor.close()
+        conn.close()
+
+    container_path = _container_path_from_workspace(project["workspace_path"])
+    if not container_path.is_dir():
+        raise HTTPException(status_code=409, detail="Proje workspace klasörü bulunamadı.")
+
+    results = apply_path_fixes(container_path, [f.model_dump() for f in request.fixes])
+    return {"results": results}
 
 @app.get("/permission-requests/mine")
 def list_my_permission_requests(user: dict = Depends(get_current_user)):

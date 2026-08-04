@@ -12,7 +12,7 @@ import {
 } from "lucide-react"
 import { useEffect, useState } from "react"
 import { useAuth } from "../context/AuthContext"
-import { api, type PendingPermissionRequest, type Project, type UserItem } from "../lib/api"
+import { api, type PathFixResult, type PendingPermissionRequest, type Project, type UserItem } from "../lib/api"
 import { openProjectInVSCode } from "../lib/vscode"
 import { AuditPage } from "./AuditPage"
 import { DocumentsPage } from "./DocumentsPage"
@@ -46,6 +46,42 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 	const [isSubmitting, setIsSubmitting] = useState(false)
 	const [error, setError] = useState<string | undefined>(undefined)
 	const [createdProject, setCreatedProject] = useState<Project | null>(null)
+	const [selectedIssueIds, setSelectedIssueIds] = useState<Set<number>>(new Set())
+	const [isApplyingFixes, setIsApplyingFixes] = useState(false)
+	const [applyResults, setApplyResults] = useState<PathFixResult[] | null>(null)
+
+	const toggleIssue = (id: number) => {
+		setSelectedIssueIds((prev) => {
+			const next = new Set(prev)
+			if (next.has(id)) {
+				next.delete(id)
+			} else {
+				next.add(id)
+			}
+			return next
+		})
+	}
+
+	const handleApplyFixes = async () => {
+		if (!user || !createdProject) return
+		const issues = createdProject.organize_result?.path_issues ?? []
+		const selected = issues.filter((i) => selectedIssueIds.has(i.id))
+		if (selected.length === 0) return
+		setIsApplyingFixes(true)
+		try {
+			const { results } = await api.applyPathFixes(
+				createdProject.id,
+				selected.map((i) => ({ file_path: i.file_path, old_text: i.old_text, new_text: i.new_text })),
+				user.token,
+			)
+			setApplyResults(results)
+			setSelectedIssueIds(new Set())
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Düzeltmeler uygulanamadı.")
+		} finally {
+			setIsApplyingFixes(false)
+		}
+	}
 
 	const handleSubmit = async (e: React.FormEvent) => {
 		e.preventDefault()
@@ -70,11 +106,14 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 
 	if (createdProject) {
 		const result = createdProject.organize_result!
+		const issues = result.path_issues ?? []
+		const allSelected = issues.length > 0 && selectedIssueIds.size === issues.length
+
 		return (
 			<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
-				<div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+				<div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl">
 					<h2 className="text-base font-semibold text-slate-900 mb-3">Klasör Organize Edildi</h2>
-					<div className="flex flex-col gap-2 text-sm text-slate-600 mb-4 max-h-64 overflow-y-auto">
+					<div className="flex flex-col gap-2 text-sm text-slate-600 mb-4 max-h-48 overflow-y-auto">
 						{result.moved.length > 0 && (
 							<div>
 								<p className="font-medium text-slate-700">Taşınanlar:</p>
@@ -101,7 +140,73 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 							<p>Klasörde ayrıştırılacak bir içerik bulunamadı.</p>
 						)}
 					</div>
-					<div className="flex justify-end">
+
+					{issues.length > 0 && (
+						<div className="mb-4 border-t border-slate-100 pt-3">
+							<div className="flex items-center justify-between mb-2">
+								<p className="text-sm font-medium text-slate-700">
+									Taşıma nedeniyle bozulmuş olabilecek path'ler (LLM analizi)
+								</p>
+								<button
+									className="text-xs text-indigo-600 hover:underline"
+									onClick={() =>
+										setSelectedIssueIds(allSelected ? new Set() : new Set(issues.map((i) => i.id)))
+									}
+									type="button">
+									{allSelected ? "Hiçbirini seçme" : "Hepsini seç"}
+								</button>
+							</div>
+							<div className="flex flex-col gap-2 max-h-56 overflow-y-auto">
+								{issues.map((issue) => {
+									const applied = applyResults?.find(
+										(r) => r.file_path === issue.file_path && r.old_text === issue.old_text,
+									)
+									return (
+										<label
+											className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-xs"
+											key={issue.id}>
+											<input
+												checked={selectedIssueIds.has(issue.id)}
+												className="mt-0.5 accent-indigo-600"
+												disabled={Boolean(applied)}
+												onChange={() => toggleIssue(issue.id)}
+												type="checkbox"
+											/>
+											<div className="min-w-0">
+												<p className="font-mono text-slate-500 truncate">{issue.file_path}</p>
+												<p className="text-slate-700">{issue.description}</p>
+												<p className="text-red-600 line-through truncate">{issue.old_text}</p>
+												<p className="text-emerald-700 truncate">{issue.new_text}</p>
+												{applied && (
+													<p
+														className={
+															applied.status === "applied"
+																? "text-emerald-600 font-medium mt-0.5"
+																: "text-amber-600 font-medium mt-0.5"
+														}>
+														{applied.status === "applied" ? "✓ Uygulandı" : `Atlandı: ${applied.reason}`}
+													</p>
+												)}
+											</div>
+										</label>
+									)
+								})}
+							</div>
+						</div>
+					)}
+
+					{error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+
+					<div className="flex justify-end gap-2">
+						{issues.length > 0 && (
+							<button
+								className="rounded-lg px-3 py-2 text-sm font-medium text-indigo-600 hover:bg-indigo-50 disabled:opacity-50"
+								disabled={isApplyingFixes || selectedIssueIds.size === 0}
+								onClick={handleApplyFixes}
+								type="button">
+								{isApplyingFixes ? "Uygulanıyor..." : `Seçilenleri Uygula (${selectedIssueIds.size})`}
+							</button>
+						)}
 						<button
 							className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
 							onClick={() => onCreated(createdProject)}
