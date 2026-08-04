@@ -1,6 +1,6 @@
-import { LoaderCircleIcon, PlusIcon } from "lucide-react"
+import { LoaderCircleIcon, PlusIcon, XIcon } from "lucide-react"
 import { useEffect, useState } from "react"
-import { api, type AssignableRole } from "../lib/api"
+import { api, ApiError, type AssignableRole } from "../lib/api"
 
 export function RolesPage({ token }: { token: string }) {
 	const [roles, setRoles] = useState<AssignableRole[]>([])
@@ -8,6 +8,7 @@ export function RolesPage({ token }: { token: string }) {
 	const [error, setError] = useState<string | undefined>(undefined)
 	const [newRoleName, setNewRoleName] = useState("")
 	const [isAdding, setIsAdding] = useState(false)
+	const [deletingId, setDeletingId] = useState<number | null>(null)
 
 	const loadRoles = () => {
 		setIsLoading(true)
@@ -36,6 +37,19 @@ export function RolesPage({ token }: { token: string }) {
 			setError(err instanceof Error ? err.message : "Rol eklenemedi.")
 		} finally {
 			setIsAdding(false)
+		}
+	}
+
+	const handleDelete = async (role: AssignableRole) => {
+		setDeletingId(role.id)
+		setError(undefined)
+		try {
+			await api.deleteRole(role.id, token)
+			setRoles((prev) => prev.filter((r) => r.id !== role.id))
+		} catch (err) {
+			setError(err instanceof ApiError ? err.message : "Rol silinemedi.")
+		} finally {
+			setDeletingId(null)
 		}
 	}
 
@@ -78,9 +92,17 @@ export function RolesPage({ token }: { token: string }) {
 				<div className="flex flex-wrap gap-2">
 					{roles.map((r) => (
 						<span
-							className="rounded-full bg-indigo-50 px-3 py-1 text-sm text-indigo-700"
+							className="flex items-center gap-1.5 rounded-full bg-indigo-50 pl-3 pr-1.5 py-1 text-sm text-indigo-700"
 							key={r.id}>
 							{r.name}
+							<button
+								className="flex size-4 items-center justify-center rounded-full text-indigo-400 hover:bg-indigo-100 hover:text-indigo-700 disabled:opacity-50"
+								disabled={deletingId === r.id}
+								onClick={() => handleDelete(r)}
+								title="Rolü sil"
+								type="button">
+								<XIcon className="size-3" />
+							</button>
 						</span>
 					))}
 				</div>

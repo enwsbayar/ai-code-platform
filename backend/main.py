@@ -592,6 +592,33 @@ def create_role(request: CreateRoleRequest, user: dict = Depends(require_manager
         cursor.close()
         conn.close()
 
+@app.delete("/roles/{role_id}")
+def delete_role(role_id: int, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM roles WHERE id = %s", (role_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Rol bulunamadı.")
+
+        try:
+            # roles.id'ye referans veren users.role_id / role_file_patterns.role_id
+            # ON DELETE CASCADE DEGIL (bilerek - bir rolu yanlislikla silmek
+            # kullanicilari veya erisim kurallarini sessizce goturmemeli).
+            cursor.execute("DELETE FROM roles WHERE id = %s", (role_id,))
+        except psycopg2.errors.ForeignKeyViolation:
+            conn.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail="Bu rol kullanımda (bu role sahip kullanıcılar ya da tanımlı erişim kuralları var) - "
+                       "önce onları kaldırın ya da başka bir role taşıyın.",
+            )
+        conn.commit()
+        return {"message": "Rol silindi."}
+    finally:
+        cursor.close()
+        conn.close()
+
 @app.post("/users")
 def create_user(request: CreateUserRequest, user: dict = Depends(require_manager)):
     # sync_users.py'nin (users.json -> DB) panelden yapilan tek-kullanicilik esdegeri.

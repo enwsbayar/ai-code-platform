@@ -204,6 +204,9 @@ export const api = {
 	createRole: (name: string, token: string) =>
 		request<AssignableRole>("/roles", { method: "POST", body: JSON.stringify({ name }) }, token),
 
+	deleteRole: (roleId: number, token: string) =>
+		request<{ message: string }>(`/roles/${roleId}`, { method: "DELETE" }, token),
+
 	createUser: (payload: CreateUserPayload, token: string) =>
 		request<UserItem>("/users", { method: "POST", body: JSON.stringify(payload) }, token),
 
