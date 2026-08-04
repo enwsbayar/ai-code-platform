@@ -1,4 +1,15 @@
-import { BellIcon, CheckIcon, ExternalLinkIcon, FolderIcon, LoaderCircleIcon, LogOutIcon, PlusIcon, UserPlusIcon, XIcon } from "lucide-react"
+import {
+	BellIcon,
+	CheckIcon,
+	ExternalLinkIcon,
+	FolderIcon,
+	LoaderCircleIcon,
+	LogOutIcon,
+	PlusIcon,
+	Trash2Icon,
+	UserPlusIcon,
+	XIcon,
+} from "lucide-react"
 import { useEffect, useState } from "react"
 import { useAuth } from "../context/AuthContext"
 import { api, type PendingPermissionRequest, type Project, type UserItem } from "../lib/api"
@@ -265,6 +276,61 @@ function AddMemberModal({
 	)
 }
 
+function DeleteProjectModal({
+	project,
+	onClose,
+	onDeleted,
+}: {
+	project: Project
+	onClose: () => void
+	onDeleted: () => void
+}) {
+	const { user } = useAuth()
+	const [isSubmitting, setIsSubmitting] = useState(false)
+	const [error, setError] = useState<string | undefined>(undefined)
+
+	const handleDelete = async () => {
+		if (!user) return
+		setIsSubmitting(true)
+		setError(undefined)
+		try {
+			await api.deleteProject(project.id, user.token)
+			onDeleted()
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Proje silinemedi.")
+			setIsSubmitting(false)
+		}
+	}
+
+	return (
+		<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+			<div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
+				<h2 className="text-base font-semibold text-slate-900 mb-1">Projeyi Sil</h2>
+				<p className="text-sm text-slate-500 mb-4">
+					<span className="font-medium text-slate-700">{project.name}</span> silinecek. Üyelik, izin ve dosya izin
+					kayıtları kaldırılır — ama workspace'teki fiziksel klasör <span className="font-medium">silinmez</span>.
+					Bu işlem geri alınamaz.
+				</p>
+
+				{error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+
+				<div className="flex justify-end gap-2">
+					<button className="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100" onClick={onClose} type="button">
+						İptal
+					</button>
+					<button
+						className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+						disabled={isSubmitting}
+						onClick={handleDelete}
+						type="button">
+						{isSubmitting ? "Siliniyor..." : "Sil"}
+					</button>
+				</div>
+			</div>
+		</div>
+	)
+}
+
 function ApproveModal({
 	request,
 	onClose,
@@ -422,6 +488,7 @@ export function ManagerDashboard() {
 	const [showNotifications, setShowNotifications] = useState(false)
 	const [approvingRequest, setApprovingRequest] = useState<PendingPermissionRequest | null>(null)
 	const [addMemberProject, setAddMemberProject] = useState<Project | null>(null)
+	const [deletingProject, setDeletingProject] = useState<Project | null>(null)
 	const [activeTab, setActiveTab] = useState<Tab>("projects")
 
 	const loadData = async () => {
@@ -570,6 +637,12 @@ export function ManagerDashboard() {
 												<ExternalLinkIcon className="size-3.5" />
 												VS Code'da Aç
 											</button>
+											<button
+												className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 border border-transparent"
+												onClick={() => setDeletingProject(p)}
+												type="button">
+												<Trash2Icon className="size-3.5" />
+											</button>
 										</div>
 									</div>
 								))}
@@ -597,6 +670,17 @@ export function ManagerDashboard() {
 					}}
 					onClose={() => setAddMemberProject(null)}
 					project={addMemberProject}
+				/>
+			)}
+
+			{deletingProject && (
+				<DeleteProjectModal
+					onClose={() => setDeletingProject(null)}
+					onDeleted={() => {
+						setProjects((prev) => prev.filter((p) => p.id !== deletingProject.id))
+						setDeletingProject(null)
+					}}
+					project={deletingProject}
 				/>
 			)}
 

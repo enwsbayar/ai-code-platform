@@ -708,6 +708,34 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
         cursor.close()
         conn.close()
 
+@app.delete("/projects/{project_id}")
+def delete_project(project_id: int, user: dict = Depends(require_manager)):
+    # Yalnizca DB kaydini (ve project_folders/role_file_patterns/permission_requests/
+    # project_members - projects'e ON DELETE CASCADE ile bagli, database/init.sql)
+    # siler. workspace/ altindaki fiziksel klasore DOKUNMAZ - gercek dosyalari
+    # geri donusu olmayan bicimde silmek, hic silmemekten daha kotu bir hata
+    # sinifi (project_organizer.py'deki ayni ilke).
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        # ai_audit_log.project_id CASCADE degil (audit gecmisi kalici olmali) -
+        # projeyi silmeden once o projeye ait kayitlari project_id=NULL'a cekiyoruz,
+        # aksi halde foreign key ihlaliyle DELETE basarisiz olurdu.
+        cursor.execute("UPDATE ai_audit_log SET project_id = NULL WHERE project_id = %s", (project_id,))
+        cursor.execute("DELETE FROM projects WHERE id = %s", (project_id,))
+        conn.commit()
+
+        return {"message": "Proje silindi. Workspace'teki fiziksel klasör silinmedi."}
+
+    finally:
+        cursor.close()
+        conn.close()
+
 @app.get("/permission-requests/mine")
 def list_my_permission_requests(user: dict = Depends(get_current_user)):
     conn = get_connection()
