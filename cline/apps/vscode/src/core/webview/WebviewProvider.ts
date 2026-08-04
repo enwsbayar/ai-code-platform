@@ -1,3 +1,4 @@
+import os from "node:os"
 import path from "node:path"
 import { Controller } from "@core/controller/index"
 import axios from "axios"
@@ -96,6 +97,15 @@ export abstract class WebviewProvider {
 				*/
 		const nonce = getNonce()
 
+		// EnterpriseAuthContext'in parolasiz oto-giris denemesi icin (bkz.
+		// backend/main.py POST /auth/session-for-os-user): webview'in kendisi
+		// (sandbox'li bir iframe icerigi) node:os'a erisemiyor, bu yuzden gercek
+		// OS kullanici adini (env-var DEGIL, ayni identity.py/os.getlogin()
+		// tercihiyle tutarli gercek bir API - Windows'ta GetUserNameW) burada,
+		// extension host tarafinda okuyup HTML'e gomuyoruz. "</" dizisini
+		// kaciriyoruz ki icerik kazara <script> etiketini erken kapatmasin.
+		const osUsernameJson = JSON.stringify(os.userInfo().username).replace(/<\//g, "<\\/")
+
 		// Tip: Install the es6-string-html VS Code extension to enable code highlighting below
 		return /*html*/ `
 			<!DOCTYPE html>
@@ -107,15 +117,16 @@ export abstract class WebviewProvider {
 				<link rel="stylesheet" type="text/css" href="${stylesUrl}">
 				<meta http-equiv="Content-Security-Policy" content="default-src 'none';
 					connect-src https://*.posthog.com https://*.cline.bot http://localhost:8000;
-					font-src ${this.getCspSource()} data:; 
-					style-src ${this.getCspSource()} 'unsafe-inline'; 
-					img-src ${this.getCspSource()} https: data:; 
+					font-src ${this.getCspSource()} data:;
+					style-src ${this.getCspSource()} 'unsafe-inline';
+					img-src ${this.getCspSource()} https: data:;
 					script-src 'nonce-${nonce}' 'unsafe-eval';">
 				<title>Cline</title>
 			</head>
 			<body>
 				<noscript>You need to enable JavaScript to run this app.</noscript>
 				<div id="root"></div>
+				<script nonce="${nonce}">window.__CLINE_OS_USERNAME__ = ${osUsernameJson};</script>
 				<script type="module" nonce="${nonce}" src="${scriptUrl}"></script>
 			</body>
 		</html>
@@ -211,6 +222,7 @@ export abstract class WebviewProvider {
 				</head>
 				<body>
 					<div id="root"></div>
+					<script nonce="${nonce}">window.__CLINE_OS_USERNAME__ = ${JSON.stringify(os.userInfo().username).replace(/<\//g, "<\\/")};</script>
 					${reactRefresh}
 					<script type="module" src="${scriptUrl}"></script>
 				</body>

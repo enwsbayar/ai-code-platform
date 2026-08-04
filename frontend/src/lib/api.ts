@@ -119,6 +119,15 @@ export interface AssignableRole {
 	name: string
 }
 
+export interface CreateUserPayload {
+	email: string
+	first_name: string
+	last_name: string
+	role_name: string
+	title?: string
+	department?: string
+}
+
 export interface UserItem {
 	id: number
 	email: string
@@ -148,6 +157,11 @@ export const api = {
 	assignableRoles: () => request<AssignableRole[]>("/roles/assignable"),
 
 	listUsers: (token: string) => request<UserItem[]>("/users", {}, token),
+
+	allRoles: (token: string) => request<AssignableRole[]>("/roles", {}, token),
+
+	createUser: (payload: CreateUserPayload, token: string) =>
+		request<UserItem>("/users", { method: "POST", body: JSON.stringify(payload) }, token),
 
 	addMember: (projectId: number, userId: number, token: string) =>
 		request<{ message?: string }>(

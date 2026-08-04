@@ -5,11 +5,13 @@ import { api, type PendingPermissionRequest, type Project, type UserItem } from 
 import { openProjectInVSCode } from "../lib/vscode"
 import { AuditPage } from "./AuditPage"
 import { DocumentsPage } from "./DocumentsPage"
+import { UsersPage } from "./UsersPage"
 
-type Tab = "projects" | "audit" | "documents"
+type Tab = "projects" | "users" | "audit" | "documents"
 
 const TABS: { id: Tab; label: string }[] = [
 	{ id: "projects", label: "Projeler" },
+	{ id: "users", label: "Kullanıcılar" },
 	{ id: "audit", label: "Audit" },
 	{ id: "documents", label: "Dokümanlar" },
 ]
@@ -513,6 +515,7 @@ export function ManagerDashboard() {
 					))}
 				</div>
 
+				{activeTab === "users" && <UsersPage token={user.token} />}
 				{activeTab === "audit" && <AuditPage token={user.token} />}
 				{activeTab === "documents" && <DocumentsPage token={user.token} />}
 

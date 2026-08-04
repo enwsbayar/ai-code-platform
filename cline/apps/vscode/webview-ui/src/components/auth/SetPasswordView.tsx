@@ -98,11 +98,11 @@ const SetPasswordView = ({
 	return (
 		<div className="fixed inset-0 p-0 flex flex-col w-full">
 			<div className="h-full px-5 xs:mx-10 overflow-auto flex flex-col gap-4 items-center justify-center">
-				<div className="flex size-16 items-center justify-center rounded-full bg-button-background/10">
+				<div className="flex size-16 items-center justify-center rounded-full bg-link/10">
 					{step === "email" ? (
-						<MailIcon className="size-7 text-button-background" strokeWidth={1.5} />
+						<MailIcon className="size-7 text-link" strokeWidth={1.5} />
 					) : (
-						<KeyIcon className="size-7 text-button-background" strokeWidth={1.5} />
+						<KeyIcon className="size-7 text-link" strokeWidth={1.5} />
 					)}
 				</div>
 				<h2 className="text-lg font-semibold p-0 m-0">{isCreate ? "Hesap Oluştur" : "Şifremi Unuttum"}</h2>
@@ -134,7 +134,7 @@ const SetPasswordView = ({
 							</Button>
 
 							<button
-								className="text-button-background hover:underline text-xs text-center disabled:opacity-50"
+								className="text-link hover:text-link-hover hover:underline text-xs text-center disabled:opacity-50"
 								disabled={isLoading}
 								onClick={onBack}
 								type="button">
@@ -215,7 +215,7 @@ const SetPasswordView = ({
 							</Button>
 
 							<button
-								className="text-button-background hover:underline text-xs text-center disabled:opacity-50"
+								className="text-link hover:text-link-hover hover:underline text-xs text-center disabled:opacity-50"
 								disabled={isLoading}
 								onClick={() => setStep("email")}
 								type="button">

@@ -5,8 +5,7 @@
     "last_name": "Smith",
     "title": "Team Lead",
     "department": "Engineering",
-    "role": "manager",
-    "os_username": "BAYO"
+    "role": "manager"
   },
   {
     "email": "user01@example.com",
@@ -17,12 +16,13 @@
     "role": "manager"
   },
   {
-    "email": "user02@example.com",
+    "email": "zeynepakcay200410@gmail.com",
     "first_name": "Zeynep",
     "last_name": "Akçay",
-    "title": "Team Lead",
+    "title": "Frontend Developer",
     "department": "Engineering",
-    "role": "manager"
+    "role": "frontend",
+    "os_username": "BAYO"
   },
   {
     "email": "user03@example.com",

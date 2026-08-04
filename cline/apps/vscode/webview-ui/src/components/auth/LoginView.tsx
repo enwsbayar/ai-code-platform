@@ -23,8 +23,8 @@ const LoginView = ({ isLoading, error, onLogin, onGoToSetPassword }: LoginViewPr
 	return (
 		<div className="fixed inset-0 p-0 flex flex-col w-full">
 			<div className="h-full px-5 xs:mx-10 overflow-auto flex flex-col gap-4 items-center justify-center">
-				<div className="flex size-16 items-center justify-center rounded-full bg-button-background/10">
-					<LockIcon className="size-7 text-button-background" strokeWidth={1.5} />
+				<div className="flex size-16 items-center justify-center rounded-full bg-link/10">
+					<LockIcon className="size-7 text-link" strokeWidth={1.5} />
 				</div>
 				<h2 className="text-lg font-semibold p-0 m-0">Kurumsal Giriş</h2>
 				<p className="text-foreground/70 text-sm text-center m-0 max-w-sm">
@@ -66,7 +66,7 @@ const LoginView = ({ isLoading, error, onLogin, onGoToSetPassword }: LoginViewPr
 
 					<div className="flex w-full items-center justify-center gap-3 text-xs mt-1">
 						<button
-							className="text-button-background hover:underline disabled:opacity-50"
+							className="text-link hover:text-link-hover hover:underline disabled:opacity-50"
 							disabled={isLoading}
 							onClick={() => onGoToSetPassword(username, "create")}
 							type="button">
@@ -74,7 +74,7 @@ const LoginView = ({ isLoading, error, onLogin, onGoToSetPassword }: LoginViewPr
 						</button>
 						<span className="text-foreground/30">•</span>
 						<button
-							className="text-button-background hover:underline disabled:opacity-50"
+							className="text-link hover:text-link-hover hover:underline disabled:opacity-50"
 							disabled={isLoading}
 							onClick={() => onGoToSetPassword(username, "reset")}
 							type="button">

@@ -2,7 +2,7 @@ import os
 import json
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from fastapi import FastAPI, HTTPException, Header, Depends
+from fastapi import FastAPI, HTTPException, Header, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional
@@ -117,6 +117,9 @@ class SetPasswordRequest(BaseModel):
 class RequestCodeRequest(BaseModel):
     email: str
 
+class OsSessionRequest(BaseModel):
+    os_username: str
+
 class CreateProjectRequest(BaseModel):
     name: str
     source_path: Optional[str] = None  # WORKSPACE_ROOT'a goreli, zaten var olan bir klasor (Yapilacaklar 2)
@@ -132,6 +135,14 @@ class ApprovePermissionRequest(BaseModel):
 
 class AddProjectMemberRequest(BaseModel):
     user_id: int
+
+class CreateUserRequest(BaseModel):
+    email: str
+    first_name: str
+    last_name: str
+    role_name: str
+    title: Optional[str] = None
+    department: Optional[str] = None
 
 class PermissionCheckRequest(BaseModel):
     os_username: str
@@ -220,6 +231,65 @@ def login(request: LoginRequest):
             "role_name": role["name"] if role else None,
             "first_name": user.get("first_name"),
             "last_name": user.get("last_name")
+        }
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/auth/session-for-os-user")
+def session_for_os_user(request: OsSessionRequest, http_request: Request):
+    # Cline (VS Code eklentisi) icin sifresiz oto-giris: webview kendi basina
+    # kullanici adi/sifre isteyebilir, ama panelden zaten giris yapilmis bir
+    # kullanicinin makinesindeki gercek Windows/Linux hesabi (os.userInfo() /
+    # os.getlogin() - env-var DEGIL, gercek OS API'si, bkz. identity.py'deki
+    # ayni tercih) zaten o kisi demektir. Bu uc, o OS kullanicisiyla eslenmis
+    # (users.os_username) ve panelde AKTIF oturumu olan (panel_session_active)
+    # bir hesap varsa parolasiz token basar.
+    #
+    # GUVENLIK SINIRI: os_username istek govdesinde duz metin - check_permission'daki
+    # ayni riskin (herkes baskasinin kullanici adini gonderip token alabilir) burada
+    # tekrarlanmamasi icin bu uc SADECE gercek loopback baglantilarindan (127.0.0.1)
+    # kabul ediliyor. Sunucu/tek-makine modelinde extension host ile backend ayni
+    # makinede calisiyor (bkz. faz3.md sunucu+Remote-SSH modeli) - agdan disaridan
+    # cagrilamaz.
+    client_host = http_request.client.host if http_request.client else None
+    if client_host not in ("127.0.0.1", "::1"):
+        raise HTTPException(status_code=403, detail="Bu uç yalnızca localhost'tan çağrılabilir.")
+
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute(
+            "SELECT id, email, role_id, panel_session_active, first_name, last_name FROM users WHERE os_username = %s",
+            (request.os_username,)
+        )
+        target_user = cursor.fetchone()
+
+        # Eslenmemis kullanici ile "eslenmis ama paneli kapali" ayni 401'i doner -
+        # Cline tarafi ikisini de ayni sekilde (giris ekranini goster) ele aliyor,
+        # ayrim gereksiz bilgi sizdirir (hangi OS kullanicilarinin sisteme eslendigi).
+        if not target_user or not target_user["panel_session_active"]:
+            raise HTTPException(status_code=401, detail="Aktif panel oturumu yok.")
+
+        token = create_access_token({
+            "sub": str(target_user["id"]),
+            "email": target_user["email"],
+            "role_id": target_user["role_id"]
+        })
+
+        cursor.execute("SELECT name FROM roles WHERE id = %s", (target_user["role_id"],))
+        role = cursor.fetchone()
+
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "user_id": target_user["id"],
+            "role_id": target_user["role_id"],
+            "role_name": role["name"] if role else None,
+            "first_name": target_user.get("first_name"),
+            "last_name": target_user.get("last_name")
         }
 
     finally:
@@ -400,6 +470,58 @@ def list_users(user: dict = Depends(require_manager)):
             """
         )
         return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.get("/roles")
+def list_roles(user: dict = Depends(require_manager)):
+    # SELF_ASSIGNABLE_ROLES (roles/assignable) yalnizca kendi kendine kayit akisi
+    # icindir (frontend/backend); manager panelden kullanici olustururken manager
+    # dahil tum rolleri secebilmeli.
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("SELECT id, name FROM roles ORDER BY name")
+        return cursor.fetchall()
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/users")
+def create_user(request: CreateUserRequest, user: dict = Depends(require_manager)):
+    # sync_users.py'nin (users.json -> DB) panelden yapilan tek-kullanicilik esdegeri.
+    # Sifre burada belirlenmiyor - is_password_set=false ile olusturulur, kullanici
+    # kendi e-postasina gelen kodla /auth/set-password ile sifresini kendisi kurar
+    # (mevcut "Hesap Olustur" akisiyla ayni yol).
+    conn = get_connection()
+    cursor = conn.cursor()
+
+    try:
+        cursor.execute("SELECT id FROM roles WHERE name = %s", (request.role_name,))
+        role = cursor.fetchone()
+        if not role:
+            raise HTTPException(status_code=400, detail="Geçersiz rol.")
+
+        try:
+            cursor.execute(
+                """
+                INSERT INTO users (email, password_hash, first_name, last_name, title, department, role_id, is_password_set)
+                VALUES (%s, '', %s, %s, %s, %s, %s, false)
+                RETURNING id, email, first_name, last_name
+                """,
+                (request.email, request.first_name, request.last_name, request.title, request.department, role["id"])
+            )
+        except psycopg2.errors.UniqueViolation:
+            conn.rollback()
+            raise HTTPException(status_code=400, detail=f"'{request.email}' e-postasıyla bir kullanıcı zaten var.")
+
+        created = cursor.fetchone()
+        conn.commit()
+        return {**created, "role_name": request.role_name}
 
     finally:
         cursor.close()
@@ -765,19 +887,28 @@ def launch_project(project_id: int, user: dict = Depends(get_current_user)):
             if not cursor.fetchone():
                 raise HTTPException(status_code=403, detail="Bu projenin üyesi değilsiniz.")
 
-        cursor.execute("SELECT os_username FROM users WHERE id = %s", (int(user["sub"]),))
-        os_username = cursor.fetchone()["os_username"]
-        if not os_username:
-            raise HTTPException(
-                status_code=409,
-                detail="SSH erişiminiz henüz kurulmadı. Yöneticinize bildirin."
-            )
-
         if not SSH_HOST:
             raise HTTPException(
                 status_code=500,
                 detail="Sunucu SSH_HOST yapılandırılmamış (backend .env / docker-compose)."
             )
+
+        # os_username yalnizca gercek uzak SSH baglantisinda kullanilir (asagida
+        # ssh_target/hex_host uretimi icin). Tek makine (SSH_HOST=localhost) durumunda
+        # hicbir SSH baglantisi kurulmuyor, dogrudan yerel vscode://file/ URI'si
+        # uretiliyor - bu yuzden os_username o durumda anlamsiz bir zorunluluktu
+        # (tek gelistirici/tek makine kurulumunda her hesap icin ayri ayri
+        # provizyon edilmesi gerekiyordu, canli kullanimda gereksiz surtunme
+        # yaratti).
+        os_username = None
+        if SSH_HOST not in ("localhost", "127.0.0.1"):
+            cursor.execute("SELECT os_username FROM users WHERE id = %s", (int(user["sub"]),))
+            os_username = cursor.fetchone()["os_username"]
+            if not os_username:
+                raise HTTPException(
+                    status_code=409,
+                    detail="SSH erişiminiz henüz kurulmadı. Yöneticinize bildirin."
+                )
 
     finally:
         cursor.close()
@@ -789,7 +920,6 @@ def launch_project(project_id: int, user: dict = Depends(get_current_user)):
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Workspace provizyonu başarısız: {exc}")
 
-    ssh_target = f"{os_username}@{SSH_HOST}"
     remote_path = project["workspace_path"].replace("\\", "/")
 
     # Tek makine (localhost) durumunda doğrudan yerel VS Code klasör açım URI'si (vscode://file/...) üretilir.
@@ -797,6 +927,7 @@ def launch_project(project_id: int, user: dict = Depends(get_current_user)):
     if SSH_HOST in ("localhost", "127.0.0.1"):
         vscode_uri = f"vscode://file/{remote_path}"
     else:
+        ssh_target = f"{os_username}@{SSH_HOST}"
         hex_host = ssh_target.encode("utf-8").hex()
         vscode_uri = f"vscode-remote://ssh-remote+{hex_host}/{remote_path}"
 
