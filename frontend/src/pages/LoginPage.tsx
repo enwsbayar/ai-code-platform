@@ -1,7 +1,7 @@
 import { ArrowLeftIcon, KeyRoundIcon, LoaderCircleIcon, LockIcon, UserPlusIcon } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { useAuth } from "../context/AuthContext"
-import { type AssignableRole, api, ApiError } from "../lib/api"
+import { api, ApiError } from "../lib/api"
 
 type View = "login" | "forgot" | "first-login"
 
@@ -222,20 +222,9 @@ function FirstLoginView({ onBack }: { onBack: () => void }) {
 	const [email, setEmail] = useState("")
 	const [code, setCode] = useState("")
 	const [password, setPassword] = useState("")
-	const [role, setRole] = useState("")
-	const [roles, setRoles] = useState<AssignableRole[]>([])
 	const [isSubmitting, setIsSubmitting] = useState(false)
 	const [error, setError] = useState<string | undefined>(undefined)
 	const [success, setSuccess] = useState(false)
-
-	useEffect(() => {
-		api.assignableRoles()
-			.then((r) => {
-				setRoles(r)
-				if (r.length > 0) setRole(r[0].name)
-			})
-			.catch(() => setRoles([]))
-	}, [])
 
 	const handleRequestCode = async (e: React.FormEvent) => {
 		e.preventDefault()
@@ -256,7 +245,7 @@ function FirstLoginView({ onBack }: { onBack: () => void }) {
 		setIsSubmitting(true)
 		setError(undefined)
 		try {
-			await api.setPassword(email.trim(), code.trim(), password, role)
+			await api.setPassword(email.trim(), code.trim(), password)
 			setSuccess(true)
 		} catch (err) {
 			setError(err instanceof ApiError ? err.message : "Hesap kurulamadı.")
@@ -319,7 +308,8 @@ function FirstLoginView({ onBack }: { onBack: () => void }) {
 			) : (
 				<form className="flex flex-col gap-4" onSubmit={handleSetup}>
 					<p className="text-sm text-slate-500">
-						<strong>{email}</strong> adresine gönderilen kodu girin, rolünüzü seçin ve şifrenizi belirleyin.
+						<strong>{email}</strong> adresine gönderilen kodu girin ve şifrenizi belirleyin. Rolünüz
+						yöneticiniz tarafından zaten atandı.
 					</p>
 
 					<div className="flex flex-col gap-1.5">
@@ -336,24 +326,6 @@ function FirstLoginView({ onBack }: { onBack: () => void }) {
 							type="text"
 							value={code}
 						/>
-					</div>
-
-					<div className="flex flex-col gap-1.5">
-						<label className="text-sm font-medium text-slate-700" htmlFor="first-role">
-							Rolünüz
-						</label>
-						<select
-							className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
-							disabled={isSubmitting || roles.length === 0}
-							id="first-role"
-							onChange={(e) => setRole(e.target.value)}
-							value={role}>
-							{roles.map((r) => (
-								<option key={r.id} value={r.name}>
-									{r.name === "backend" ? "Backend" : "Frontend"}
-								</option>
-							))}
-						</select>
 					</div>
 
 					<div className="flex flex-col gap-1.5">
@@ -375,7 +347,7 @@ function FirstLoginView({ onBack }: { onBack: () => void }) {
 
 					<button
 						className="mt-1 rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
-						disabled={isSubmitting || !code.trim() || !password || !role}
+						disabled={isSubmitting || !code.trim() || !password}
 						type="submit">
 						{isSubmitting ? "Kaydediliyor..." : "Hesabı Oluştur"}
 					</button>

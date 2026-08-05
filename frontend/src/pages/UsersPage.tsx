@@ -1,6 +1,6 @@
-import { LoaderCircleIcon, UserPlusIcon } from "lucide-react"
+import { LoaderCircleIcon, Trash2Icon, UserPlusIcon } from "lucide-react"
 import { useEffect, useState } from "react"
-import { api, type AssignableRole, type UserItem } from "../lib/api"
+import { api, ApiError, type AssignableRole, type UserItem } from "../lib/api"
 
 function AddUserModal({
 	token,
@@ -179,6 +179,21 @@ export function UsersPage({ token }: { token: string }) {
 	const [isLoading, setIsLoading] = useState(true)
 	const [error, setError] = useState<string | undefined>(undefined)
 	const [showAddUser, setShowAddUser] = useState(false)
+	const [deletingId, setDeletingId] = useState<number | null>(null)
+
+	const handleDelete = async (u: UserItem) => {
+		if (!confirm(`${u.first_name} ${u.last_name} (${u.email}) silinsin mi?`)) return
+		setDeletingId(u.id)
+		setError(undefined)
+		try {
+			await api.deleteUser(u.id, token)
+			setUsers((prev) => prev.filter((x) => x.id !== u.id))
+		} catch (err) {
+			setError(err instanceof ApiError ? err.message : "Kullanıcı silinemedi.")
+		} finally {
+			setDeletingId(null)
+		}
+	}
 
 	const loadUsers = () => {
 		setIsLoading(true)
@@ -225,6 +240,7 @@ export function UsersPage({ token }: { token: string }) {
 								<th className="px-3 py-2 font-medium">Ad Soyad</th>
 								<th className="px-3 py-2 font-medium">E-posta</th>
 								<th className="px-3 py-2 font-medium">Rol</th>
+								<th className="px-3 py-2 font-medium" />
 							</tr>
 						</thead>
 						<tbody>
@@ -236,6 +252,16 @@ export function UsersPage({ token }: { token: string }) {
 									<td className="px-3 py-2 text-slate-600">{u.email}</td>
 									<td className="px-3 py-2">
 										<span className="rounded-full bg-indigo-50 px-2 py-0.5 text-xs text-indigo-700">{u.role_name}</span>
+									</td>
+									<td className="px-3 py-2 text-right">
+										<button
+											className="text-slate-400 hover:text-red-600 disabled:opacity-50"
+											disabled={deletingId === u.id}
+											onClick={() => handleDelete(u)}
+											title="Kullanıcıyı sil"
+											type="button">
+											<Trash2Icon className="size-3.5" />
+										</button>
 									</td>
 								</tr>
 							))}

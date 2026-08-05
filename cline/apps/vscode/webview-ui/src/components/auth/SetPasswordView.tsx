@@ -1,16 +1,8 @@
 import { KeyIcon, LoaderCircleIcon, MailIcon } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
-
-type Role = "frontend" | "backend"
-
-interface AssignableRole {
-	id: number
-	name: string
-}
 
 interface SetPasswordViewProps {
 	mode: "create" | "reset"
@@ -18,7 +10,7 @@ interface SetPasswordViewProps {
 	isLoading: boolean
 	error: string | undefined
 	onRequestCode: (email: string) => Promise<{ success: boolean; currentRoleName?: string }>
-	onSetPassword: (email: string, code: string, password: string, role?: Role) => void
+	onSetPassword: (email: string, code: string, password: string) => void
 	onBack: () => void
 }
 
@@ -36,28 +28,9 @@ const SetPasswordView = ({
 	const [code, setCode] = useState("")
 	const [password, setPassword] = useState("")
 	const [confirmPassword, setConfirmPassword] = useState("")
-	const [role, setRole] = useState<Role | undefined>(undefined)
 	const [validationError, setValidationError] = useState<string | undefined>(undefined)
-	const [currentRoleName, setCurrentRoleName] = useState<string | undefined>(undefined)
-
-	const [roles, setRoles] = useState<AssignableRole[]>([])
-	const [rolesLoading, setRolesLoading] = useState(false)
 
 	const isCreate = mode === "create"
-	// Rolü zaten manager olan bir hesaba rol seçtirmiyoruz (mevcut rolü koruyoruz).
-	const showRoleSelector = isCreate && currentRoleName !== "manager"
-
-	useEffect(() => {
-		if (!showRoleSelector || step !== "verify") {
-			return
-		}
-		setRolesLoading(true)
-		fetch("http://localhost:8000/roles/assignable")
-			.then((res) => res.json())
-			.then((data: AssignableRole[]) => setRoles(data))
-			.catch(() => setRoles([]))
-			.finally(() => setRolesLoading(false))
-	}, [showRoleSelector, step])
 
 	const handleRequestCode = async (e: React.FormEvent) => {
 		e.preventDefault()
@@ -68,7 +41,6 @@ const SetPasswordView = ({
 		setValidationError(undefined)
 		const result = await onRequestCode(email)
 		if (result.success) {
-			setCurrentRoleName(result.currentRoleName)
 			setStep("verify")
 		}
 	}
@@ -87,12 +59,8 @@ const SetPasswordView = ({
 			setValidationError("Şifreler eşleşmiyor.")
 			return
 		}
-		if (showRoleSelector && !role) {
-			setValidationError("Lütfen bir rol seçin.")
-			return
-		}
 		setValidationError(undefined)
-		onSetPassword(email, code, password, showRoleSelector ? role : undefined)
+		onSetPassword(email, code, password)
 	}
 
 	return (
@@ -185,27 +153,6 @@ const SetPasswordView = ({
 									value={confirmPassword}
 								/>
 							</div>
-
-							{showRoleSelector && (
-								<div className="flex flex-col gap-1.5">
-									<Label>Rol</Label>
-									<Select
-										disabled={isLoading || rolesLoading}
-										onValueChange={(value) => setRole(value as Role)}
-										value={role}>
-										<SelectTrigger className="w-full">
-											<SelectValue placeholder={rolesLoading ? "Yükleniyor..." : "Rol seçin"} />
-										</SelectTrigger>
-										<SelectContent>
-											{roles.map((r) => (
-												<SelectItem key={r.id} value={r.name}>
-													{r.name.charAt(0).toUpperCase() + r.name.slice(1)}
-												</SelectItem>
-											))}
-										</SelectContent>
-									</Select>
-								</div>
-							)}
 
 							{(validationError || error) && <p className="text-error text-sm m-0">{validationError || error}</p>}
 

@@ -17,7 +17,6 @@ from email_service import generate_code, send_verification_code
 from llm_organizer import plan_classification, apply_classification
 from path_analyzer import analyze_path_issues, apply_path_fixes
 
-SELF_ASSIGNABLE_ROLES = {"frontend", "backend"}
 CODE_EXPIRY_MINUTES = 10
 # Container-ici yol (bu surecin kendi os.makedirs() cagrilari icin - backend genelde
 # docker-compose icinde calisiyor, WORKSPACE_ROOT orada "/workspace" olarak eziliyor).
@@ -131,7 +130,6 @@ class SetPasswordRequest(BaseModel):
     email: str
     password: str
     code: str
-    role: Optional[str] = None
 
 class RequestCodeRequest(BaseModel):
     email: str
@@ -465,10 +463,6 @@ def set_password(request: SetPasswordRequest):
         if not user:
             raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
 
-        if request.role is not None and user["role_name"] == "manager":
-            # Mevcut rolü zaten manager olan bir hesabın rolü bu uçtan asla değiştirilemez.
-            raise HTTPException(status_code=400, detail="Bu hesabın rolü değiştirilemez.")
-
         cursor.execute(
             """
             SELECT id FROM password_reset_codes
@@ -486,45 +480,21 @@ def set_password(request: SetPasswordRequest):
 
         hashed = hash_password(request.password)
 
-        if request.role is not None:
-            if request.role not in SELF_ASSIGNABLE_ROLES:
-                raise HTTPException(status_code=400, detail="Geçersiz rol seçimi.")
-
-            cursor.execute("SELECT id FROM roles WHERE name = %s", (request.role,))
-            role = cursor.fetchone()
-            if not role:
-                raise HTTPException(status_code=400, detail="Geçersiz rol seçimi.")
-
-            cursor.execute(
-                "UPDATE users SET password_hash = %s, is_password_set = true, role_id = %s WHERE email = %s",
-                (hashed, role["id"], request.email)
-            )
-        else:
-            cursor.execute(
-                "UPDATE users SET password_hash = %s, is_password_set = true WHERE email = %s",
-                (hashed, request.email)
-            )
+        # Rol burada asla degistirilmiyor - manager kullaniciyi olustururken
+        # (POST /users) zaten kesin bir rol atamis oluyor, bu uc yalnizca
+        # sifre belirleme/sifirlama icin (bkz. faz1.md-oncesi "kendi rolunu
+        # sec" akisinin kaldirilma gerekcesi - canli testte, bir manager'in
+        # "guest" olarak olusturdugu bir kullanicinin rolu, bu kullanici ilk
+        # girisinde rol secip sifresini belirledikten sonra sessizce "frontend"e
+        # donmustu, cunku bu uc rol_id'yi ezip yaziyordu).
+        cursor.execute(
+            "UPDATE users SET password_hash = %s, is_password_set = true WHERE email = %s",
+            (hashed, request.email)
+        )
 
         conn.commit()
 
         return {"message": "Şifre başarıyla belirlendi."}
-
-    finally:
-        cursor.close()
-        conn.close()
-
-@app.get("/roles/assignable")
-def get_assignable_roles():
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    try:
-        cursor.execute(
-            "SELECT id, name FROM roles WHERE name = ANY(%s) ORDER BY name",
-            (list(SELF_ASSIGNABLE_ROLES),)
-        )
-        roles = cursor.fetchall()
-        return roles
 
     finally:
         cursor.close()
@@ -651,6 +621,42 @@ def create_user(request: CreateUserRequest, user: dict = Depends(require_manager
         conn.commit()
         return {**created, "role_name": request.role_name}
 
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.delete("/users/{user_id}")
+def delete_user(user_id: int, user: dict = Depends(require_manager)):
+    if user_id == int(user["sub"]):
+        raise HTTPException(status_code=400, detail="Kendi hesabınızı silemezsiniz.")
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM users WHERE id = %s", (user_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+
+        # ai_audit_log.user_id CASCADE degil (audit gecmisi kalici olmali, delete_project
+        # ile ayni ilke) - kullaniciyi silmeden once referansini NULL'a cekiyoruz.
+        cursor.execute("UPDATE ai_audit_log SET user_id = NULL WHERE user_id = %s", (user_id,))
+        # Proje uyeligi/izin talepleri kalici bir kayit degil - kullanici artik yoksa
+        # bunlarin da bir anlami kalmiyor, silmeden once temizleniyor.
+        cursor.execute("DELETE FROM project_members WHERE user_id = %s", (user_id,))
+        cursor.execute("DELETE FROM permission_requests WHERE requested_by = %s", (user_id,))
+        cursor.execute("UPDATE permission_requests SET reviewed_by = NULL WHERE reviewed_by = %s", (user_id,))
+
+        try:
+            cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
+        except psycopg2.errors.ForeignKeyViolation:
+            conn.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail="Bu kullanıcı bir veya daha fazla projenin oluşturucusu - önce o projeleri silin "
+                       "ya da sahipliğini değiştirin.",
+            )
+        conn.commit()
+        return {"message": "Kullanıcı silindi."}
     finally:
         cursor.close()
         conn.close()
