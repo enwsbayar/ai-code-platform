@@ -718,6 +718,13 @@ function isExpectedHookError(error: unknown): boolean {
 }
 
 export class HookFactory {
+	// workspaceRoot: caginin gercek gorev cwd'si (SessionConfigInput.cwd) - verilirse
+	// StateManager'in extension-genelinde paylasilan "workspaceRoots" state'i yerine
+	// bu kullanilir (bkz. disk.ts getWorkspaceHooksDirs docstring'i - birden fazla
+	// pencere ayni anda acikken o paylasilan state yanlis pencerenin kokunu
+	// donduruyordu, hook kesfi hep bos donuyordu).
+	constructor(private readonly workspaceRoot?: string) {}
+
 	/**
 	 * Get information about discovered hooks including their script paths
 	 * @param hookName The type of hook to query
@@ -729,7 +736,7 @@ export class HookFactory {
 		scriptPaths: string[]
 	}> {
 		const { HookDiscoveryCache } = await import("./HookDiscoveryCache")
-		const scripts = await HookDiscoveryCache.getInstance().get(hookName)
+		const scripts = await HookDiscoveryCache.getInstance().get(hookName, this.workspaceRoot)
 		return { scriptPaths: scripts }
 	}
 
@@ -738,7 +745,7 @@ export class HookFactory {
 	 * @returns true if at least one hook script exists, false otherwise
 	 */
 	async hasHook<Name extends HookName>(hookName: Name): Promise<boolean> {
-		const scripts = await HookFactory.findHookScripts(hookName)
+		const scripts = await HookFactory.findHookScripts(hookName, this.workspaceRoot)
 		return scripts.length > 0
 	}
 
@@ -778,10 +785,10 @@ export class HookFactory {
 	): Promise<HookRunner<Name>> {
 		// Use cache for hook discovery instead of direct file system scan
 		const { HookDiscoveryCache } = await import("./HookDiscoveryCache")
-		const scripts = await HookDiscoveryCache.getInstance().get(hookName)
+		const scripts = await HookDiscoveryCache.getInstance().get(hookName, this.workspaceRoot)
 
 		// Fetch hooks dirs once for source determination and telemetry
-		const hooksDirs = await getAllHooksDirs()
+		const hooksDirs = await getAllHooksDirs(this.workspaceRoot)
 
 		// Capture hook discovery telemetry
 		// Categorize scripts by location (global vs workspace)
@@ -793,11 +800,15 @@ export class HookFactory {
 			)
 		}
 
-		// Get workspace roots for cwd determination
+		// Get workspace roots for cwd determination - prefer the real task cwd
+		// (this.workspaceRoot) over the extension-wide global state, same reasoning
+		// as the discovery calls above.
 		const stateManager = StateManager.get()
-		const workspaceRoots = stateManager.getGlobalStateKey("workspaceRoots")
+		const workspaceRoots = this.workspaceRoot
+			? [{ path: this.workspaceRoot }]
+			: stateManager.getGlobalStateKey("workspaceRoots")
 		const primaryRootIndex = stateManager.getGlobalStateKey("primaryRootIndex") ?? 0
-		const primaryCwd = workspaceRoots?.[primaryRootIndex]?.path
+		const primaryCwd = this.workspaceRoot ?? workspaceRoots?.[primaryRootIndex]?.path
 
 		// Create runners with source and cwd determination for each script
 		// Global hooks run from primary workspace root
@@ -909,9 +920,9 @@ export class HookFactory {
 	 * Includes both global hooks (from ~/Documents/Cline/Hooks/) and workspace hooks
 	 * (from .clinerules/hooks/ in each workspace root).
 	 */
-	private static async findHookScripts(hookName: HookName): Promise<string[]> {
+	private static async findHookScripts(hookName: HookName, workspaceRoot?: string): Promise<string[]> {
 		const hookScripts = []
-		for (const hooksDir of await getAllHooksDirs()) {
+		for (const hooksDir of await getAllHooksDirs(workspaceRoot)) {
 			hookScripts.push(HookFactory.findHookInHooksDir(hookName, hooksDir))
 		}
 		const isDefined = (scriptPath: string | undefined): scriptPath is string => Boolean(scriptPath)

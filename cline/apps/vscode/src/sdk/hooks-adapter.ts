@@ -108,16 +108,21 @@ function buildHookStatusMessage(opts: {
 	}
 }
 
-export function buildAgentHooks(stateManager: StateManager, emitHookMessage?: HookMessageEmitter): AgentHooks {
+// cwd: the task's actual workspace root (SessionConfigInput.cwd). Passed down into
+// every HookFactory so hook discovery uses the real per-task folder instead of
+// StateManager's extension-wide "workspaceRoots" state, which doesn't reliably
+// track which of several simultaneously-open VS Code windows is "current" (see
+// disk.ts getWorkspaceHooksDirs docstring for the live bug this fixes).
+export function buildAgentHooks(stateManager: StateManager, emitHookMessage?: HookMessageEmitter, cwd?: string): AgentHooks {
 	const hooksEnabled = () => getHooksEnabledSafe(stateManager.getGlobalSettingsKey("hooksEnabled"))
 
 	return {
 		async beforeRun(ctx: AgentRunLifecycleContext): Promise<AgentStopControl | undefined> {
-			const taskStartControl = await runTaskStart(ctx, hooksEnabled, emitHookMessage)
+			const taskStartControl = await runTaskStart(ctx, hooksEnabled, emitHookMessage, cwd)
 			if (taskStartControl) {
 				return taskStartControl
 			}
-			return runUserPromptSubmit(ctx, hooksEnabled, emitHookMessage)
+			return runUserPromptSubmit(ctx, hooksEnabled, emitHookMessage, cwd)
 		},
 
 		async beforeTool(ctx: AgentBeforeToolContext): Promise<AgentBeforeToolResult | undefined> {
@@ -127,7 +132,7 @@ export function buildAgentHooks(stateManager: StateManager, emitHookMessage?: Ho
 					return undefined
 				}
 
-				const factory = new HookFactory()
+				const factory = new HookFactory(cwd)
 				if (!(await factory.hasHook("PreToolUse"))) {
 					return undefined
 				}
@@ -170,14 +175,13 @@ export function buildAgentHooks(stateManager: StateManager, emitHookMessage?: Ho
 		},
 
 		async afterTool(ctx: AgentAfterToolContext): Promise<undefined> {
-			Logger.error(`[HooksAdapter] afterTool CALLED for tool=${ctx.toolCall.toolName} hooksEnabled=${hooksEnabled()}`)
 			let runningTs: number | undefined
 			try {
 				if (!hooksEnabled()) {
 					return undefined
 				}
 
-				const factory = new HookFactory()
+				const factory = new HookFactory(cwd)
 				if (!(await factory.hasHook("PostToolUse"))) {
 					return undefined
 				}
@@ -240,7 +244,7 @@ export function buildAgentHooks(stateManager: StateManager, emitHookMessage?: Ho
 					return
 				}
 
-				const factory = new HookFactory()
+				const factory = new HookFactory(cwd)
 				if (!(await factory.hasHook(hookName))) {
 					return
 				}
@@ -293,6 +297,7 @@ async function runTaskStart(
 	ctx: AgentRunLifecycleContext,
 	hooksEnabled: () => boolean,
 	emitHookMessage?: HookMessageEmitter,
+	cwd?: string,
 ): Promise<AgentStopControl | undefined> {
 	let runningTs: number | undefined
 	try {
@@ -300,7 +305,7 @@ async function runTaskStart(
 			return undefined
 		}
 
-		const factory = new HookFactory()
+		const factory = new HookFactory(cwd)
 		if (!(await factory.hasHook("TaskStart"))) {
 			return undefined
 		}
@@ -341,6 +346,7 @@ async function runUserPromptSubmit(
 	ctx: AgentRunLifecycleContext,
 	hooksEnabled: () => boolean,
 	emitHookMessage?: HookMessageEmitter,
+	cwd?: string,
 ): Promise<AgentStopControl | undefined> {
 	let runningTs: number | undefined
 	try {
@@ -348,7 +354,7 @@ async function runUserPromptSubmit(
 			return undefined
 		}
 
-		const factory = new HookFactory()
+		const factory = new HookFactory(cwd)
 		if (!(await factory.hasHook("UserPromptSubmit"))) {
 			return undefined
 		}

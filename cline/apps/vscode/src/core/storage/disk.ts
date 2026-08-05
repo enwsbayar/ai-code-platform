@@ -303,7 +303,7 @@ export function setRuntimeHooksDir(dir: string | undefined): void {
  * A workspace may not use hooks, and the resulting array will be empty. A
  * multi-root workspace may have multiple hooks directories.
  */
-export async function getAllHooksDirs(): Promise<string[]> {
+export async function getAllHooksDirs(workspaceRootOverride?: string): Promise<string[]> {
 	const hooksDirs: string[] = []
 
 	// Add runtime hooks directory (set by --hooks-dir CLI flag)
@@ -318,7 +318,7 @@ export async function getAllHooksDirs(): Promise<string[]> {
 	}
 
 	// Add workspace hooks directories
-	const workspaceHooksDirs = await getWorkspaceHooksDirs()
+	const workspaceHooksDirs = await getWorkspaceHooksDirs(workspaceRootOverride)
 	hooksDirs.push(...workspaceHooksDirs)
 
 	return hooksDirs
@@ -328,12 +328,23 @@ export async function getAllHooksDirs(): Promise<string[]> {
  * Gets the paths to the workspace's .clinerules/hooks directories to search for
  * hooks. A workspace may not use hooks, and the resulting array will be empty. A
  * multi-root workspace may have multiple hooks directories.
+ *
+ * workspaceRootOverride should be preferred whenever the caller has a real task
+ * cwd available. StateManager's "workspaceRoots" global state is shared across
+ * the whole extension host, not scoped to a single window/task - caught live:
+ * a task's session cwd was correctly ".../workspace/test-1", but
+ * getGlobalStateKey("workspaceRoots") still pointed at a different (earlier-
+ * focused) window's repo root, so hook discovery searched for ".clinerules/hooks"
+ * in the wrong place and found nothing - PreToolUse/PostToolUse silently no-opped,
+ * meaning permission checks never ran at all. hooks-adapter.ts now threads the
+ * task's actual cwd (SessionConfigInput.cwd) through HookFactory down to here.
  */
-export async function getWorkspaceHooksDirs(): Promise<string[]> {
-	const workspaceRootPaths =
-		StateManager.get()
-			.getGlobalStateKey("workspaceRoots")
-			?.map((root) => root.path) || []
+export async function getWorkspaceHooksDirs(workspaceRootOverride?: string): Promise<string[]> {
+	const workspaceRootPaths = workspaceRootOverride
+		? [workspaceRootOverride]
+		: StateManager.get()
+				.getGlobalStateKey("workspaceRoots")
+				?.map((root) => root.path) || []
 
 	return (
 		await Promise.all(
