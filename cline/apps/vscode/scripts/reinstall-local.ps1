@@ -70,5 +70,41 @@ Get-ChildItem -Path $extensionsDir -Directory -Filter "saoudrizwan.claude-dev-*"
 		try { Remove-Item -Recurse -Force $_.FullName -ErrorAction Stop } catch {}
 	}
 
+# "code --install-extension" VS Code'un varsayilan profilinin kaydini gunceller,
+# ama isimli (varsayilan olmayan) bir PROFIL kullaniliyorsa (Ayarlar > Profiles)
+# o profilin KENDI extensions.json'u ayri ve senkronize OLMUYOR - icinde hala
+# az once silinmis eski surum klasorune isaret eden bir kayit kalabiliyor
+# (canli calistirmada "Unable to resolve nonexistent file ...-9.9.9\package.json"
+# hatasiyla, birden fazla kez yakalandi). Butun profilleri tara, bu extension'a
+# ait kaydi varsa yeni surume yonlendir.
+Write-Host "== VS Code profil kayitlarini senkronize et ==" -ForegroundColor Cyan
+$folderName = "saoudrizwan.claude-dev-$newVersion"
+$profilesDir = Join-Path $env:APPDATA "Code\User\profiles"
+if (Test-Path $profilesDir) {
+	Get-ChildItem -Path $profilesDir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+		$extJsonPath = Join-Path $_.FullName "extensions.json"
+		if (-not (Test-Path $extJsonPath)) { return }
+		try {
+			$entries = @(Get-Content -Raw $extJsonPath | ConvertFrom-Json)
+			$idx = -1
+			for ($i = 0; $i -lt $entries.Count; $i++) {
+				if ($entries[$i].identifier.id -eq "saoudrizwan.claude-dev") { $idx = $i; break }
+			}
+			if ($idx -lt 0) { return }
+			# VS Code'un kendi kayit formati: "/c:/Users/BAYO/.vscode/extensions/..."
+			# (basta egik cizgi, kucuk harfli surucu harfi, ileri egik cizgiler).
+			$driveLetter = $extensionsDir.Substring(0, 1).ToLower()
+			$restOfPath = $extensionsDir.Substring(2) -replace '\\', '/'
+			$entries[$idx].version = $newVersion
+			$entries[$idx].relativeLocation = $folderName
+			$entries[$idx].location.path = "/$driveLetter`:$restOfPath/$folderName"
+			($entries | ConvertTo-Json -Depth 10 -Compress) | Set-Content -Path $extJsonPath -NoNewline -Encoding utf8
+			Write-Host "  guncellendi: $extJsonPath"
+		} catch {
+			Write-Host "  atlandi (parse hatasi): $extJsonPath"
+		}
+	}
+}
+
 Write-Host ""
 Write-Host "Tamamlandi. VS Code'da Ctrl+Shift+P -> 'Developer: Reload Window'." -ForegroundColor Green
