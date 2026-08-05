@@ -189,13 +189,11 @@ export const api = {
 			body: JSON.stringify({ email }),
 		}),
 
-	setPassword: (email: string, code: string, password: string, role?: string) =>
+	setPassword: (email: string, code: string, password: string) =>
 		request<{ message: string }>("/auth/set-password", {
 			method: "POST",
-			body: JSON.stringify({ email, code, password, role: role ?? null }),
+			body: JSON.stringify({ email, code, password }),
 		}),
-
-	assignableRoles: () => request<AssignableRole[]>("/roles/assignable"),
 
 	listUsers: (token: string) => request<UserItem[]>("/users", {}, token),
 
@@ -209,6 +207,9 @@ export const api = {
 
 	createUser: (payload: CreateUserPayload, token: string) =>
 		request<UserItem>("/users", { method: "POST", body: JSON.stringify(payload) }, token),
+
+	deleteUser: (userId: number, token: string) =>
+		request<{ message: string }>(`/users/${userId}`, { method: "DELETE" }, token),
 
 	addMember: (projectId: number, userId: number, token: string) =>
 		request<{ message?: string }>(
