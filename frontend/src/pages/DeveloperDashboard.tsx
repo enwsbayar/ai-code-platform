@@ -174,8 +174,16 @@ export function DeveloperDashboard() {
 	const [showNotifications, setShowNotifications] = useState(false)
 	const [showNewRequest, setShowNewRequest] = useState(false)
 
-	const roleLabel = user?.roleName === "backend" ? "Backend" : "Frontend"
-	const ownFolder = user?.roleName === "backend" ? "BACKEND" : "FRONTEND"
+	// Ikili frontend/backend varsayimi rol sisteminin ozel roller (guest, qa, vb.)
+	// destekledigi bu noktada gecerli degil - canli testte "guest" rolundeki bir
+	// kullanicinin basliginda hala "Frontend" yaziyordu, cunku bu deger sadece
+	// "backend" mi degil mi diye bakiyordu, gercek rol adini hic kullanmiyordu.
+	const roleLabel = user?.roleName ? user.roleName.charAt(0).toUpperCase() + user.roleName.slice(1) : ""
+	// f.can_write GET /projects tarafindan HER ZAMAN hesaplanip donuyor (bkz.
+	// backend/main.py list_projects) - bu, yalnizca o hesaplama hic gelmezse
+	// (beklenmeyen/eski bir API cevabinda) devreye giren bir yedek, artik
+	// pratikte hicbir zaman tetiklenmiyor.
+	const ownFolder = user?.roleName === "backend" ? "BACKEND" : user?.roleName === "frontend" ? "FRONTEND" : undefined
 
 	const loadData = async () => {
 		if (!user) {
