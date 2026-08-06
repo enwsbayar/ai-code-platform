@@ -29,18 +29,16 @@ import {
 } from "../lib/api"
 import { openProjectInVSCode } from "../lib/vscode"
 import { AuditPage } from "./AuditPage"
-import { DocumentsPage } from "./DocumentsPage"
 import { RolesPage } from "./RolesPage"
 import { UsersPage } from "./UsersPage"
 
-type Tab = "projects" | "users" | "roles" | "audit" | "documents"
+type Tab = "projects" | "users" | "roles" | "audit"
 
 const TABS: { id: Tab; label: string }[] = [
 	{ id: "projects", label: "Projeler" },
 	{ id: "users", label: "Kullanıcılar" },
 	{ id: "roles", label: "Roller" },
 	{ id: "audit", label: "Audit" },
-	{ id: "documents", label: "Dokümanlar" },
 ]
 
 type Duration = "1_day" | "1_week" | "1_month" | "custom"
@@ -961,6 +959,10 @@ function ChunksModal({
 
 const NODE_WIDTH = 224
 const CANVAS_POSITIONS_KEY = "cline_project_canvas_positions"
+// Baglanti tutamacinin (mavi nokta) dikey merkezi: "top-6" (24px) + "size-4"
+// yuksekliginin yarisi (8px) = 32px. Onceden 24 kullaniliyordu - ok bu yuzden
+// noktanin biraz USTUNDEN cikiyordu, noktanin merkezinden degil.
+const CONNECTOR_DOT_Y = 32
 
 function ProjectNode({
 	project,
@@ -1225,8 +1227,8 @@ function ProjectCanvas({
 								strokeWidth={2}
 								x1={from.x + NODE_WIDTH}
 								x2={to.x}
-								y1={from.y + 24}
-								y2={to.y + 24}
+								y1={from.y + CONNECTOR_DOT_Y}
+								y2={to.y + CONNECTOR_DOT_Y}
 							/>
 						)
 					})}
@@ -1241,7 +1243,7 @@ function ProjectCanvas({
 									strokeWidth={2}
 									x1={from.x + NODE_WIDTH}
 									x2={connectPreview.x}
-									y1={from.y + 24}
+									y1={from.y + CONNECTOR_DOT_Y}
 									y2={connectPreview.y}
 								/>
 							)
@@ -1514,6 +1516,12 @@ export function ManagerDashboard() {
 		loadData()
 	}
 
+	const handleConnectProject = async (p: Project, basedOnProjectId: number) => {
+		if (!user) return
+		await api.updateProjectBasedOn(p.id, basedOnProjectId, user.token)
+		loadData()
+	}
+
 	const handleReject = async (r: PendingPermissionRequest) => {
 		if (!user) {
 			return
@@ -1590,7 +1598,6 @@ export function ManagerDashboard() {
 				{activeTab === "users" && <UsersPage token={user.token} />}
 				{activeTab === "roles" && <RolesPage token={user.token} />}
 				{activeTab === "audit" && <AuditPage token={user.token} />}
-				{activeTab === "documents" && <DocumentsPage token={user.token} />}
 
 				{activeTab === "projects" && (
 					<>
@@ -1656,7 +1663,7 @@ export function ManagerDashboard() {
 												<p className="text-xs text-slate-400">
 													{p.folders.map((f) => f.folder_name).join(" · ")}
 												</p>
-												{p.based_on_project_name && (
+												{p.based_on_project_name ? (
 													<p className="flex items-center gap-1 text-xs text-indigo-500 mt-0.5">
 														Referans: {p.based_on_project_name}
 														<button
@@ -1667,6 +1674,24 @@ export function ManagerDashboard() {
 															<XIcon className="size-3" />
 														</button>
 													</p>
+												) : (
+													projects.length > 1 && (
+														<select
+															className="mt-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-xs text-slate-500"
+															onChange={(e) => {
+																if (e.target.value) handleConnectProject(p, Number(e.target.value))
+															}}
+															value="">
+															<option value="">+ Referans proje seç</option>
+															{projects
+																.filter((other) => other.id !== p.id)
+																.map((other) => (
+																	<option key={other.id} value={other.id}>
+																		{other.name}
+																	</option>
+																))}
+														</select>
+													)
 												)}
 											</div>
 										</div>

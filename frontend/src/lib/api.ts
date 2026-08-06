@@ -161,15 +161,6 @@ export interface FilePattern {
 	can_write: boolean
 }
 
-export interface RagCollectionStatus {
-	source_type: string
-	chunk_count: number
-}
-
-export interface RagStatus {
-	collections: RagCollectionStatus[]
-}
-
 export interface MyPermissionRequest {
 	id: number
 	project_id: number
@@ -365,6 +356,4 @@ export const api = {
 		const query = params.toString()
 		return request<AuditLogEntry[]>(`/audit${query ? `?${query}` : ""}`, {}, token)
 	},
-
-	ragStatus: (token: string) => request<RagStatus>("/rag/status", {}, token),
 }

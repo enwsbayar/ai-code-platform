@@ -8,9 +8,6 @@ from fastapi import FastAPI, HTTPException, Header, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional
-from qdrant_client import QdrantClient
-from qdrant_client.http import models as qmodels
-from qdrant_client.http.exceptions import UnexpectedResponse
 import psycopg2
 from database import get_connection
 from auth import verify_password, create_access_token, hash_password, decode_token
@@ -29,18 +26,6 @@ WORKSPACE_ROOT = os.getenv("WORKSPACE_ROOT", "./workspace")
 HOST_WORKSPACE_ROOT = os.getenv("HOST_WORKSPACE_ROOT", WORKSPACE_ROOT)
 SSH_HOST = os.getenv("SSH_HOST")
 DURATION_DAYS = {"1_day": 1, "1_week": 7, "1_month": 30}
-
-# GET /rag/status icin - Faz 1 Stage C'nin "backend Qdrant'a hic dokunmuyor" ayrimini
-# kasitli olarak bozan ilk endpoint (bkz. faz3.md 3.3). rag-platform/config.py'deki
-# CODE_COLLECTION/DOC_COLLECTION/ALL_DOC_SOURCE_TYPES/CODEBASE_SOURCE_TYPE ile
-# senkron tutulmali - backend bare-host rag-platform sürecini import etmiyor
-# (ayrı deployment yüzeyleri), bu yüzden burada bilerek kopyalandı.
-QDRANT_HOST = os.getenv("QDRANT_HOST", "localhost")
-QDRANT_PORT = int(os.getenv("QDRANT_PORT", "6333"))
-CODE_COLLECTION = "code_chunks"
-DOC_COLLECTION = "doc_chunks"
-CODEBASE_SOURCE_TYPE = "codebase"
-DOC_SOURCE_TYPES = ("coding_standard", "adr", "security_rule", "api_standard", "naming_rule", "project_document")
 
 # rag-platform/api_server.py (bare-host, ayrı süreç) - "Analizle" tetikleme,
 # ilerleme sorgusu ve chunk listesi için. Aynı host.docker.internal deseni.
@@ -1017,7 +1002,7 @@ def reindex_project(project_id: int, user: dict = Depends(require_manager)):
     # Asil indeksleme bare-host rag-platform surecinde (api_server.py) calisir -
     # backend sadece tetikleyip aninda doner, ilerleme ayri bir uctan poll edilir
     # (bkz. GET /projects/{id}/reindex-status). Ayni host.docker.internal deseni
-    # QDRANT_HOST/OLLAMA_LLM_HOST'ta zaten kullaniliyor.
+    # rag-platform/config.py'deki QDRANT_HOST/OLLAMA_LLM_HOST'ta da kullaniliyor.
     conn = get_connection()
     cursor = conn.cursor()
     try:
@@ -1453,41 +1438,6 @@ def get_audit_log(
         cursor.close()
         conn.close()
 
-@app.get("/rag/status")
-def get_rag_status(_: dict = Depends(require_manager)):
-    try:
-        client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Qdrant'a bağlanılamadı: {exc}")
-
-    def count(collection: str, source_type: str) -> int:
-        try:
-            result = client.count(
-                collection_name=collection,
-                count_filter=qmodels.Filter(
-                    must=[qmodels.FieldCondition(key="source_type", match=qmodels.MatchValue(value=source_type))]
-                ),
-                exact=True,
-            )
-            return result.count
-        except UnexpectedResponse:
-            # Koleksiyon henuz olusturulmamis olabilir (ilk indeksleme yapilmadan once) -
-            # bu beklenen/zararsiz bir durum, sessizce 0 donuyoruz.
-            return 0
-        except Exception as exc:
-            # Baglanti hatasi gibi gercek sorunlari sessizce yutma (canli entegrasyon
-            # testinde QDRANT_HOST yanlis oldugunda tam da bu oldu ve fark edilmesi
-            # gecikti) - loglayip yine de 0 don, tek bir source_type'in hatasi
-            # butun /rag/status cevabini dusurmesin.
-            print(f"[rag/status] {collection}/{source_type} count basarisiz: {exc}")
-            return 0
-
-    collections = [{"source_type": CODEBASE_SOURCE_TYPE, "chunk_count": count(CODE_COLLECTION, CODEBASE_SOURCE_TYPE)}]
-    for source_type in DOC_SOURCE_TYPES:
-        collections.append({"source_type": source_type, "chunk_count": count(DOC_COLLECTION, source_type)})
-
-    return {"collections": collections}
-
 # Not: bu uçların gerçek çağrıcısı artık Faz 2'nin hook script'leri (bkz.
 # hook-scripts/PreToolUse.*, backend/provisioning.py) - mevcut JWT (get_current_user)
 # ile korunuyor, provisioning.py'nin mint ettiği 90 günlük uzun ömürlü token'la çağrılıyor.
@@ -1600,7 +1550,13 @@ def get_workspace_acl(project_name: str, user: dict = Depends(get_current_user))
             raise HTTPException(status_code=409, detail="Panel oturumu kapalı.")
 
         cursor.execute(
-            "SELECT id, workspace_path FROM projects WHERE name = %s", (project_name,)
+            """
+            SELECT p.id, p.workspace_path, bp.name AS based_on_project_name
+            FROM projects p
+            LEFT JOIN projects bp ON bp.id = p.based_on_project_id
+            WHERE p.name = %s
+            """,
+            (project_name,)
         )
         project = cursor.fetchone()
         if not project:
@@ -1637,6 +1593,7 @@ def get_workspace_acl(project_name: str, user: dict = Depends(get_current_user))
             "wildcard_write": wildcard_write,
             "folders": folders,
             "write_overrides": overrides,
+            "based_on_project_name": project["based_on_project_name"],
         }
     finally:
         cursor.close()
