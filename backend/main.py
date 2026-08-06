@@ -152,6 +152,15 @@ class CreateProjectRequest(BaseModel):
     # gosterilmeli, buraya onaylanan/duzenlenen alt kume gonderilir - hicbir
     # dosya yonetici onayi olmadan tasinmaz (bkz. llm_organizer.py).
     classification_decisions: Optional[list[ClassificationDecision]] = None
+    # Bu proje, baska (onceden ice aktarilip RAG'e indexlenmis) bir projeyi
+    # REFERANS alarak mi olusturuluyor? Salt mantiksal bir bag - fiziksel olarak
+    # iki proje workspace/ altinda ayri kardes klasorlerdir, Proje 1'e hicbir
+    # yazma erisimi verilmez (zaten role_file_patterns yalnizca KENDI project_id'sine
+    # gore tanimli - farkli bir projenin mutlak yoluna yazma denemesi hicbir
+    # deseni eslesmedigi icin varsayilan-red ile zaten reddedilir). Cline, bu
+    # projede calisirken RAG aramasi hem bu projeyi hem referans projeyi tarar
+    # (bkz. identity.py get_identity - index_roots).
+    based_on_project_id: Optional[int] = None
 
 class CreatePermissionRequest(BaseModel):
     project_id: int
@@ -673,11 +682,13 @@ def list_projects(user: dict = Depends(get_current_user)):
 
         base_query = """
             SELECT p.id, p.name, p.created_by, p.created_at, p.workspace_path,
+                   p.based_on_project_id, MAX(bp.name) AS based_on_project_name,
                    COALESCE(json_agg(
                        json_build_object('id', f.id, 'folder_name', f.folder_name, 'folder_path', f.folder_path)
                    ) FILTER (WHERE f.id IS NOT NULL), '[]') AS folders
             FROM projects p
             LEFT JOIN project_folders f ON f.project_id = p.id
+            LEFT JOIN projects bp ON bp.id = p.based_on_project_id
         """
 
         if is_manager:
@@ -812,10 +823,19 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
         container_path = Path(WORKSPACE_ROOT, path_segment).resolve()
         workspace_path = _host_join(HOST_WORKSPACE_ROOT, path_segment)
 
+        if request.based_on_project_id is not None:
+            cursor.execute("SELECT id FROM projects WHERE id = %s", (request.based_on_project_id,))
+            if not cursor.fetchone():
+                raise HTTPException(status_code=400, detail="Referans verilen proje bulunamadı.")
+
         try:
             cursor.execute(
-                "INSERT INTO projects (name, created_by, workspace_path) VALUES (%s, %s, %s) RETURNING id, name, created_by, created_at, workspace_path",
-                (request.name, int(user["sub"]), workspace_path)
+                """
+                INSERT INTO projects (name, created_by, workspace_path, based_on_project_id)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id, name, created_by, created_at, workspace_path, based_on_project_id
+                """,
+                (request.name, int(user["sub"]), workspace_path, request.based_on_project_id)
             )
         except psycopg2.errors.UniqueViolation:
             conn.rollback()

@@ -51,11 +51,20 @@ const DURATION_LABELS: Record<Duration, string> = {
 
 type ProjectMode = "new" | "import"
 
-function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: (p: Project) => void }) {
+function NewProjectModal({
+	existingProjects,
+	onClose,
+	onCreated,
+}: {
+	existingProjects: Project[]
+	onClose: () => void
+	onCreated: (p: Project) => void
+}) {
 	const { user } = useAuth()
 	const [mode, setMode] = useState<ProjectMode>("new")
 	const [name, setName] = useState("")
 	const [sourcePath, setSourcePath] = useState("")
+	const [basedOnProjectId, setBasedOnProjectId] = useState<number | "">("")
 	const [isSubmitting, setIsSubmitting] = useState(false)
 	const [error, setError] = useState<string | undefined>(undefined)
 	const [createdProject, setCreatedProject] = useState<Project | null>(null)
@@ -112,6 +121,7 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 				user.token,
 				mode === "import" ? sourcePath.trim() : undefined,
 				classificationDecisions,
+				mode === "new" && basedOnProjectId !== "" ? basedOnProjectId : undefined,
 			)
 			if (project.organize_result && project.organize_result.status === "organized") {
 				setCreatedProject(project)
@@ -404,7 +414,33 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 					</div>
 
 					{mode === "new" ? (
-						<p className="text-xs text-slate-400">FRONTEND/ ve BACKEND/ klasörleri otomatik oluşturulacak.</p>
+						<>
+							<p className="text-xs text-slate-400">FRONTEND/ ve BACKEND/ klasörleri otomatik oluşturulacak.</p>
+							{existingProjects.length > 0 && (
+								<div className="flex flex-col gap-1.5">
+									<label className="text-sm font-medium text-slate-700" htmlFor="based-on-project">
+										Referans proje (opsiyonel)
+									</label>
+									<select
+										className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+										id="based-on-project"
+										onChange={(e) => setBasedOnProjectId(e.target.value ? Number(e.target.value) : "")}
+										value={basedOnProjectId}>
+										<option value="">— Yok —</option>
+										{existingProjects.map((p) => (
+											<option key={p.id} value={p.id}>
+												{p.name}
+											</option>
+										))}
+									</select>
+									<p className="text-xs text-slate-400">
+										Seçilirse Cline bu projede çalışırken referans projenin (analiz edilmiş/RAG'e
+										indexlenmiş) koduna da bakabilir — ama ona hiçbir zaman yazamaz, sadece bu yeni
+										projeyi inşa eder.
+									</p>
+								</div>
+							)}
+						</>
 					) : (
 						<div className="flex flex-col gap-1.5">
 							<label className="text-sm font-medium text-slate-700" htmlFor="source-path">
@@ -1084,6 +1120,11 @@ export function ManagerDashboard() {
 												<p className="text-xs text-slate-400">
 													{p.folders.map((f) => f.folder_name).join(" · ")}
 												</p>
+												{p.based_on_project_name && (
+													<p className="text-xs text-indigo-500 mt-0.5">
+														Referans: {p.based_on_project_name}
+													</p>
+												)}
 											</div>
 										</div>
 										<div className="flex items-center gap-2">
@@ -1125,6 +1166,7 @@ export function ManagerDashboard() {
 
 			{showNewProject && (
 				<NewProjectModal
+					existingProjects={projects}
 					onClose={() => setShowNewProject(false)}
 					onCreated={(p) => {
 						setProjects((prev) => [p, ...prev])

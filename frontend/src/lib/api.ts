@@ -89,6 +89,8 @@ export interface Project {
 	created_at: string
 	folders: ProjectFolder[]
 	organize_result?: OrganizeResult
+	based_on_project_id: number | null
+	based_on_project_name: string | null
 }
 
 export interface PendingPermissionRequest {
@@ -232,6 +234,7 @@ export const api = {
 		token: string,
 		sourcePath?: string,
 		classificationDecisions?: ClassificationDecision[],
+		basedOnProjectId?: number,
 	) =>
 		request<Project>(
 			"/projects",
@@ -241,6 +244,7 @@ export const api = {
 					name,
 					source_path: sourcePath ?? null,
 					classification_decisions: classificationDecisions ?? null,
+					based_on_project_id: basedOnProjectId ?? null,
 				}),
 			},
 			token,
