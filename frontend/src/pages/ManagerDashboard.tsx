@@ -960,6 +960,7 @@ function ChunksModal({
 }
 
 const NODE_WIDTH = 224
+const CANVAS_POSITIONS_KEY = "cline_project_canvas_positions"
 
 function ProjectNode({
 	project,
@@ -1074,28 +1075,53 @@ function ProjectCanvas({
 	onRefresh: () => void
 }) {
 	const containerRef = useRef<HTMLDivElement>(null)
-	const [positions, setPositions] = useState<Record<number, { x: number; y: number }>>({})
+	const [positions, setPositions] = useState<Record<number, { x: number; y: number }>>(() => {
+		// F5'te grid'e sifirlanmasin diye kart konumlari tarayicida saklaniyor -
+		// sadece bu bilgisayarda/tarayicida kalici, sunucuya yazilmiyor (yalnizca
+		// based_on_project_id gercek/paylasilan veri, konumlar salt UI rahatligi).
+		try {
+			const raw = localStorage.getItem(CANVAS_POSITIONS_KEY)
+			return raw ? JSON.parse(raw) : {}
+		} catch {
+			return {}
+		}
+	})
 	const dragState = useRef<{ mode: "move" | "connect"; projectId: number; offsetX: number; offsetY: number } | null>(
 		null,
 	)
 	const [connectPreview, setConnectPreview] = useState<{ fromId: number; x: number; y: number } | null>(null)
 	const [error, setError] = useState<string | undefined>(undefined)
 
-	// Ilk yerlesim: basit grid. Sadece HENUZ pozisyonu olmayan (yeni eklenen)
-	// projeler icin - kullanicinin elle tasidigi kartlar yerinde kalir.
+	useEffect(() => {
+		try {
+			localStorage.setItem(CANVAS_POSITIONS_KEY, JSON.stringify(positions))
+		} catch {
+			// localStorage dolu/kapali olabilir - konum hatirlama sadece bir kolaylik, sessizce vazgec
+		}
+	}, [positions])
+
+	// Ilk yerlesim: yeni (henuz konumu olmayan) projeler icin bos bir grid
+	// hucresi bul. Sadece "sirada bir sonraki hucre" degil, GERCEKTEN bos olani
+	// ariyoruz - kullanici kartlari elle tasidiktan sonra bile yeni eklenen bir
+	// proje eski bir kartin tam ustune dusmesin diye.
 	useEffect(() => {
 		setPositions((prev) => {
-			let col = 0
-			let row = 0
-			const occupied = new Set(Object.keys(prev).map(Number))
 			const next = { ...prev }
+			const isFree = (x: number, y: number) =>
+				!Object.values(next).some((pos) => Math.abs(pos.x - x) < NODE_WIDTH && Math.abs(pos.y - y) < 140)
+
 			for (const p of projects) {
-				if (!occupied.has(p.id)) {
-					next[p.id] = { x: 40 + col * (NODE_WIDTH + 40), y: 40 + row * 180 }
-					col++
-					if (col >= 4) {
-						col = 0
-						row++
+				if (next[p.id]) continue
+				let placed = false
+				for (let row = 0; row < 100 && !placed; row++) {
+					for (let col = 0; col < 4; col++) {
+						const x = 40 + col * (NODE_WIDTH + 40)
+						const y = 40 + row * 180
+						if (isFree(x, y)) {
+							next[p.id] = { x, y }
+							placed = true
+							break
+						}
 					}
 				}
 			}
