@@ -82,6 +82,31 @@ export interface PlanImportResult {
 	items: ClassificationItem[]
 }
 
+export interface ReindexStatus {
+	status: "not_started" | "running" | "done" | "error"
+	current: number
+	total: number
+	current_file: string | null
+	error?: string | null
+	result?: {
+		files_seen: number
+		files_indexed: number
+		files_unchanged: number
+		chunks_written: number
+		files_pruned: number
+	} | null
+}
+
+export interface ProjectChunk {
+	collection: string
+	file_path: string | null
+	chunk_type: string | null
+	name: string | null
+	source_type: string | null
+	language: string | null
+	snippet: string
+}
+
 export interface Project {
 	id: number
 	name: string
@@ -252,6 +277,15 @@ export const api = {
 
 	deleteProject: (projectId: number, token: string) =>
 		request<{ message: string }>(`/projects/${projectId}`, { method: "DELETE" }, token),
+
+	reindexProject: (projectId: number, token: string) =>
+		request<{ message: string }>(`/projects/${projectId}/reindex`, { method: "POST" }, token),
+
+	reindexStatus: (projectId: number, token: string) =>
+		request<ReindexStatus>(`/projects/${projectId}/reindex-status`, {}, token),
+
+	projectChunks: (projectId: number, token: string) =>
+		request<{ chunks: ProjectChunk[]; count: number }>(`/projects/${projectId}/chunks`, {}, token),
 
 	listFilePatterns: (projectId: number, token: string) =>
 		request<FilePattern[]>(`/projects/${projectId}/file-patterns`, {}, token),
