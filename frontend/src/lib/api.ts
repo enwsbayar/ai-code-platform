@@ -278,6 +278,13 @@ export const api = {
 	deleteProject: (projectId: number, token: string) =>
 		request<{ message: string }>(`/projects/${projectId}`, { method: "DELETE" }, token),
 
+	updateProjectBasedOn: (projectId: number, basedOnProjectId: number | null, token: string) =>
+		request<{ id: number; based_on_project_id: number | null }>(
+			`/projects/${projectId}`,
+			{ method: "PATCH", body: JSON.stringify({ based_on_project_id: basedOnProjectId }) },
+			token,
+		),
+
 	reindexProject: (projectId: number, token: string) =>
 		request<{ message: string }>(`/projects/${projectId}/reindex`, { method: "POST" }, token),
 

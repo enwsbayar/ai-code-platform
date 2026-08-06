@@ -167,6 +167,12 @@ class CreateProjectRequest(BaseModel):
     # (bkz. identity.py get_identity - index_roots).
     based_on_project_id: Optional[int] = None
 
+class UpdateProjectRequest(BaseModel):
+    # null gonderilirse referans kaldirilir (SetField ayrimi yapmiyoruz - bu
+    # alan zaten baska hicbir sey icin kullanilmiyor, "gonderilmedi" ile
+    # "bilerek null" arasinda fark yok).
+    based_on_project_id: Optional[int] = None
+
 class CreatePermissionRequest(BaseModel):
     project_id: int
     file_path: str
@@ -921,6 +927,55 @@ def delete_project(project_id: int, user: dict = Depends(require_manager)):
 
         return {"message": "Proje silindi. Workspace'teki fiziksel klasör silinmedi."}
 
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.patch("/projects/{project_id}")
+def update_project(project_id: int, request: UpdateProjectRequest, user: dict = Depends(require_manager)):
+    # Canvas'ta iki proje kutusu arasinda kablo cekince cagrilir - projeler
+    # olusturulduktan SONRA da referans iliskisi kurulabilsin/degistirilebilsin/
+    # kaldirilabilsin diye (POST /projects yalnizca OLUSTURMA anindaki referansi
+    # kabul ediyordu).
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        target_id = request.based_on_project_id
+        if target_id is not None:
+            if target_id == project_id:
+                raise HTTPException(status_code=400, detail="Bir proje kendisini referans alamaz.")
+
+            cursor.execute("SELECT id FROM projects WHERE id = %s", (target_id,))
+            if not cursor.fetchone():
+                raise HTTPException(status_code=400, detail="Referans verilen proje bulunamadı.")
+
+            # Dongu koruması: hedeften baslayip zincir boyunca yukari cikip
+            # project_id'ye ulasiliyor mu diye bak (en fazla 50 adim - gercek
+            # bir dongu olmadikca bu kadar derin bir zincir olusmaz).
+            current = target_id
+            for _ in range(50):
+                cursor.execute("SELECT based_on_project_id FROM projects WHERE id = %s", (current,))
+                row = cursor.fetchone()
+                if not row or row["based_on_project_id"] is None:
+                    break
+                current = row["based_on_project_id"]
+                if current == project_id:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Bu bağlantı bir döngü oluşturur (A → B → ... → A).",
+                    )
+
+        cursor.execute(
+            "UPDATE projects SET based_on_project_id = %s WHERE id = %s RETURNING id, based_on_project_id",
+            (target_id, project_id),
+        )
+        updated = cursor.fetchone()
+        conn.commit()
+        return updated
     finally:
         cursor.close()
         conn.close()
