@@ -29,6 +29,7 @@ class Identity:
     project_name: str
     workspace_path: str
     index_roots: list[str]
+    reference_workspace_path: str | None
 
 
 def _resolve_os_username() -> str:
@@ -97,6 +98,7 @@ def get_identity() -> Identity:
         # - referans projenin dosyalarina yazma yetkisi role_file_patterns'in
         # kendi project_id kapsamindan tamamen bagimsiz, buradan hicbir yazma
         # izni turemez.
+        reference_workspace_path = None
         if project["based_on_project_id"]:
             cursor.execute(
                 "SELECT workspace_path FROM projects WHERE id = %s",
@@ -105,6 +107,7 @@ def get_identity() -> Identity:
             based_on = cursor.fetchone()
             if based_on and based_on["workspace_path"]:
                 index_roots.append(based_on["workspace_path"])
+                reference_workspace_path = based_on["workspace_path"]
 
         if CORPORATE_DOCS_ROOT:
             index_roots.append(CORPORATE_DOCS_ROOT)
@@ -118,6 +121,7 @@ def get_identity() -> Identity:
             project_name=project["name"],
             workspace_path=project["workspace_path"],
             index_roots=index_roots,
+            reference_workspace_path=reference_workspace_path,
         )
     finally:
         conn.close()

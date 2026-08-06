@@ -6,11 +6,17 @@ retriever + generation, ve bir MCP server iceriyor.
 
 ## Mimari ozeti
 
-- **Embedding**: kaynak turune gore iki farkli, zaten kurulu/basit Ollama modeli
-  - kod -> `all-minilm` (kucuk/hizli, 384-dim)
-  - dokuman/metin -> `nomic-embed-text` (uzun context, 768-dim)
-- **Vector DB**: Qdrant, iki collection (`code_chunks`, `doc_chunks`) - farkli
-  embedding boyutlari nedeniyle ayri.
+- **Embedding**: kod ve dokuman/metin icin ayni cok dilli Ollama modeli ->
+  `bge-m3` (1024-dim). Once kod icin `all-minilm`, dokuman icin
+  `nomic-embed-text` kullaniliyordu; ikisi de agirlikli Ingilizce - canli
+  testte Turkce sorgularla kod aramasi (orn. bir referans projenin
+  fonksiyonlarini bulma) guvenilmez cikti, `bge-m3`'e gecince duzeldi.
+- **Vector DB**: Qdrant, iki collection (`code_chunks_bgem3`, `doc_chunks_bgem3`)
+  - ayni embed modelini kullansalar da metadata/filtreleme (`chunk_type`,
+    `source_type`, `language`) ve `/chunks` izleme ekrani icin ayri tutulur.
+    Isimlere embed modeli dahil: model degisirse ayni isimde kalmak,
+    `ensure_collections()`'in eski (farkli boyuttaki) koleksiyonu "zaten var"
+    sayip sessizce boyut uyumsuzlugu/Qdrant 400 hatasina yol acmasi demek.
 - **LLM**: Ollama `qwen2.5-coder:3b` (degistirilebilir, `.env` -> `LLM_MODEL`).
 - **Iki ayri Ollama sunucusu (Intel GPU + CPU hibrit)**:
   - `OLLAMA_EMBED_HOST` (varsayilan `localhost:11434`) -> IPEX-LLM'in Intel GPU
@@ -27,7 +33,9 @@ retriever + generation, ve bir MCP server iceriyor.
 - **Parsing/chunking kaynak turune gore**:
   - kod: tree-sitter (cok dilli) AST -> fonksiyon/metod/class seviyesinde chunk + ayri import chunk'i
   - config (json/yaml): kucukse tek chunk, buyukse top-level key'e gore
-  - metin/markdown: recursive splitting (+ markdown ise header-based)
+  - metin/markdown: varsayilan olarak semantic chunking (cumleleri embedding
+    benzerligine gore gruplar, konu sinirinda boler) - `TEXT_CHUNKING_METHOD`
+    ile `recursive`'e (+ markdown ise header-based) donulebilir
   - pdf/docx: pdfplumber / python-docx ile metin cikarma, sonra recursive splitting
 - **Audit**: her sorgu merkezi Postgres `ai_audit_log` tablosuna (`ai-code-platform`
   backend'iyle ayni DB) `user_id`/`project_id` ile loglanir - `DATABASE_URL`.
@@ -60,8 +68,7 @@ docker compose up -d
 Gerekli Ollama modellerini indir (ilk calistirmada):
 
 ```bash
-ollama pull nomic-embed-text
-ollama pull all-minilm
+ollama pull bge-m3
 ollama pull qwen2.5-coder:3b
 ```
 
