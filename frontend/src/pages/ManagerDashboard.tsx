@@ -971,6 +971,7 @@ function ProjectNode({
 	onAddMember,
 	onFileAccess,
 	onDelete,
+	onDisconnect,
 }: {
 	project: Project
 	position: { x: number; y: number }
@@ -981,6 +982,7 @@ function ProjectNode({
 	onAddMember: () => void
 	onFileAccess: () => void
 	onDelete: () => void
+	onDisconnect: () => void
 }) {
 	return (
 		<div
@@ -994,9 +996,18 @@ function ProjectNode({
 				<p className="text-sm font-medium text-slate-800 truncate">{project.name}</p>
 			</div>
 			{project.based_on_project_name && (
-				<p className="px-3 pt-1.5 text-[11px] text-indigo-500 truncate">
-					Referans: {project.based_on_project_name}
-				</p>
+				<div className="flex items-center gap-1 px-3 pt-1.5">
+					<p className="text-[11px] text-indigo-500 truncate flex-1 min-w-0">
+						Referans: {project.based_on_project_name}
+					</p>
+					<button
+						className="shrink-0 text-slate-400 hover:text-red-600"
+						onClick={onDisconnect}
+						title="Bağlantıyı kaldır"
+						type="button">
+						<XIcon className="size-3" />
+					</button>
+				</div>
 			)}
 			<div className="flex flex-wrap gap-1 p-2">
 				<button
@@ -1116,6 +1127,14 @@ function ProjectCanvas({
 		setConnectPreview({ fromId: projectId, x: point.x, y: point.y })
 	}
 
+	const handleDisconnect = (projectId: number) => {
+		setError(undefined)
+		api
+			.updateProjectBasedOn(projectId, null, token)
+			.then(onRefresh)
+			.catch((err) => setError(err instanceof Error ? err.message : "Bağlantı kaldırılamadı."))
+	}
+
 	useEffect(() => {
 		const handleMouseMove = (e: MouseEvent) => {
 			if (!dragState.current) return
@@ -1208,6 +1227,7 @@ function ProjectCanvas({
 						key={p.id}
 						onAddMember={() => onAddMember(p)}
 						onDelete={() => onDelete(p)}
+						onDisconnect={() => handleDisconnect(p.id)}
 						onFileAccess={() => onFileAccess(p)}
 						onStartConnect={handleStartConnect}
 						onStartMove={handleStartMove}
@@ -1462,6 +1482,12 @@ export function ManagerDashboard() {
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [user])
 
+	const handleDisconnectProject = async (p: Project) => {
+		if (!user) return
+		await api.updateProjectBasedOn(p.id, null, user.token)
+		loadData()
+	}
+
 	const handleReject = async (r: PendingPermissionRequest) => {
 		if (!user) {
 			return
@@ -1605,8 +1631,15 @@ export function ManagerDashboard() {
 													{p.folders.map((f) => f.folder_name).join(" · ")}
 												</p>
 												{p.based_on_project_name && (
-													<p className="text-xs text-indigo-500 mt-0.5">
+													<p className="flex items-center gap-1 text-xs text-indigo-500 mt-0.5">
 														Referans: {p.based_on_project_name}
+														<button
+															className="text-slate-400 hover:text-red-600"
+															onClick={() => handleDisconnectProject(p)}
+															title="Bağlantıyı kaldır"
+															type="button">
+															<XIcon className="size-3" />
+														</button>
 													</p>
 												)}
 											</div>
