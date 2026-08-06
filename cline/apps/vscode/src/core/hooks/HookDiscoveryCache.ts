@@ -49,8 +49,8 @@ interface ExtensionContext {
 export class HookDiscoveryCache {
 	private static instance: HookDiscoveryCache | null = null
 
-	// Cache: hookName -> discovered script paths
-	private cache = new Map<HookName, HookCacheEntry>()
+	// Cache: "workspaceRoot::hookName" (or just hookName if no root override) -> discovered script paths
+	private cache = new Map<string, HookCacheEntry>()
 
 	// Watchers: directory path -> file watcher
 	private watchers = new Map<string, FileWatcher>()
@@ -58,8 +58,8 @@ export class HookDiscoveryCache {
 	// Directories we've tried to watch (even if watcher creation failed)
 	private watchedDirs = new Set<string>()
 
-	// Currently scanning promises (to prevent concurrent scans)
-	private scanningPromises = new Map<HookName, Promise<string[]>>()
+	// Currently scanning promises (to prevent concurrent scans), keyed the same as cache
+	private scanningPromises = new Map<string, Promise<string[]>>()
 
 	// For disposal
 	private context: ExtensionContext | null = null
@@ -101,33 +101,40 @@ export class HookDiscoveryCache {
 	}
 
 	/**
-	 * Get cached hook scripts or scan if not cached
+	 * Get cached hook scripts or scan if not cached.
+	 *
+	 * workspaceRoot: caginin gercek gorev cwd'si - verilirse cache anahtarina
+	 * dahil edilir. Aksi halde bu tek, extension-genelindeki singleton, ayni anda
+	 * acik farkli VS Code pencerelerinin (farkli workspace root'lari) sonuclarini
+	 * ayni "hookName" anahtari altinda birbirine karistirirdi - bir pencerede
+	 * dogru taranmis sonuc, digerinde yanlislikla kullanilabilirdi.
 	 */
-	async get(hookName: HookName): Promise<string[]> {
-		this.log(`Getting hooks for ${hookName}`)
+	async get(hookName: HookName, workspaceRoot?: string): Promise<string[]> {
+		const cacheKey = this.cacheKey(hookName, workspaceRoot)
+		this.log(`Getting hooks for ${cacheKey}`)
 
-		const cached = this.cache.get(hookName)
+		const cached = this.cache.get(cacheKey)
 		const cacheHit = cached !== undefined
 
 		let scripts: string[]
 		let initiatedScan = false // Track if this caller initiated the scan
 
 		if (cacheHit) {
-			this.log(`Cache hit for ${hookName}: ${cached.scriptPaths.length} scripts`)
+			this.log(`Cache hit for ${cacheKey}: ${cached.scriptPaths.length} scripts`)
 			scripts = cached.scriptPaths
 		} else {
-			this.log(`Cache miss for ${hookName}, scanning...`)
+			this.log(`Cache miss for ${cacheKey}, scanning...`)
 
 			// Check if scan is already in progress
-			const existingPromise = this.scanningPromises.get(hookName)
+			const existingPromise = this.scanningPromises.get(cacheKey)
 			if (existingPromise) {
 				// Another caller is already scanning, reuse their promise
-				this.log(`Reusing existing scan for ${hookName}`)
+				this.log(`Reusing existing scan for ${cacheKey}`)
 				scripts = await existingPromise
 			} else {
 				// This caller initiates the scan
 				initiatedScan = true
-				scripts = await this.scan(hookName)
+				scripts = await this.scan(hookName, workspaceRoot)
 			}
 		}
 
@@ -145,13 +152,22 @@ export class HookDiscoveryCache {
 	}
 
 	/**
+	 * Build the composite cache/scan-promise key for a hook name + workspace root.
+	 */
+	private cacheKey(hookName: HookName, workspaceRoot?: string): string {
+		return workspaceRoot ? `${workspaceRoot}::${hookName}` : hookName
+	}
+
+	/**
 	 * Scan for hook scripts and cache the result
 	 */
-	private async scan(hookName: HookName): Promise<string[]> {
+	private async scan(hookName: HookName, workspaceRoot?: string): Promise<string[]> {
+		const cacheKey = this.cacheKey(hookName, workspaceRoot)
+
 		// Check if a scan is already in progress for this hook
-		const existingPromise = this.scanningPromises.get(hookName)
+		const existingPromise = this.scanningPromises.get(cacheKey)
 		if (existingPromise) {
-			this.log(`Already scanning ${hookName}, waiting for existing scan...`)
+			this.log(`Already scanning ${cacheKey}, waiting for existing scan...`)
 			return existingPromise
 		}
 
@@ -159,8 +175,8 @@ export class HookDiscoveryCache {
 		const scanPromise = (async () => {
 			try {
 				// Get all current hooks directories
-				const hooksDirs = await getAllHooksDirs()
-				this.log(`Scanning ${hooksDirs.length} directories for ${hookName}`)
+				const hooksDirs = await getAllHooksDirs(workspaceRoot)
+				this.log(`Scanning ${hooksDirs.length} directories for ${cacheKey}`)
 
 				// Ensure watchers are set up for each directory (lazy initialization)
 				for (const dir of hooksDirs) {
@@ -173,27 +189,27 @@ export class HookDiscoveryCache {
 				const results = await Promise.all(scriptPromises)
 				const scripts = results.filter((path): path is string => path !== undefined)
 
-				this.log(`Found ${scripts.length} scripts for ${hookName}`)
+				this.log(`Found ${scripts.length} scripts for ${cacheKey}`)
 
 				// Cache the result
-				this.cache.set(hookName, {
+				this.cache.set(cacheKey, {
 					scriptPaths: scripts,
 					timestamp: Date.now(),
 				})
 
 				return scripts
 			} catch (error) {
-				Logger.error(`Error scanning for ${hookName} hooks:`, error)
+				Logger.error(`Error scanning for ${cacheKey} hooks:`, error)
 				// Return empty array on error - don't break the whole system
 				return []
 			} finally {
 				// Remove from scanning promises map
-				this.scanningPromises.delete(hookName)
+				this.scanningPromises.delete(cacheKey)
 			}
 		})()
 
 		// Store the promise so concurrent calls can await it
-		this.scanningPromises.set(hookName, scanPromise)
+		this.scanningPromises.set(cacheKey, scanPromise)
 
 		return scanPromise
 	}
@@ -258,9 +274,9 @@ export class HookDiscoveryCache {
 	private invalidateDirectory(dir: string): void {
 		let invalidated = 0
 
-		for (const [hookName, entry] of this.cache) {
+		for (const [cacheKey, entry] of this.cache) {
 			if (entry.scriptPaths.some((scriptPath) => scriptPath.startsWith(dir))) {
-				this.cache.delete(hookName)
+				this.cache.delete(cacheKey)
 				invalidated++
 			}
 		}
