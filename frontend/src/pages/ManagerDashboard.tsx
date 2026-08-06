@@ -7,11 +7,12 @@ import {
 	LoaderCircleIcon,
 	LogOutIcon,
 	PlusIcon,
+	SearchIcon,
 	Trash2Icon,
 	UserPlusIcon,
 	XIcon,
 } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useAuth } from "../context/AuthContext"
 import {
 	api,
@@ -22,6 +23,8 @@ import {
 	type PathFixResult,
 	type PendingPermissionRequest,
 	type Project,
+	type ProjectChunk,
+	type ReindexStatus,
 	type UserItem,
 } from "../lib/api"
 import { openProjectInVSCode } from "../lib/vscode"
@@ -774,6 +777,188 @@ function FileAccessModal({ project, onClose }: { project: Project; onClose: () =
 	)
 }
 
+const CHUNK_TYPE_LABELS: Record<string, string> = {
+	function: "fonksiyon",
+	class: "sınıf",
+	import: "import",
+	config: "config",
+	text: "metin",
+}
+
+function AnalyzeControl({
+	project,
+	token,
+	onViewChunks,
+}: {
+	project: Project
+	token: string
+	onViewChunks: () => void
+}) {
+	const [status, setStatus] = useState<ReindexStatus | null>(null)
+	const [isStarting, setIsStarting] = useState(false)
+	const [error, setError] = useState<string | undefined>(undefined)
+	const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+	useEffect(() => {
+		// İlk açılışta zaten daha önce analiz edilmiş mi diye bir kereliğine bak -
+		// her sayfa yenilemesinde "Analizle" butonuna geri dönmesin.
+		api
+			.reindexStatus(project.id, token)
+			.then((s) => {
+				if (s.status !== "not_started") setStatus(s)
+			})
+			.catch(() => {})
+		return () => {
+			if (pollRef.current) clearInterval(pollRef.current)
+		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [project.id])
+
+	const startPolling = () => {
+		if (pollRef.current) clearInterval(pollRef.current)
+		pollRef.current = setInterval(async () => {
+			try {
+				const s = await api.reindexStatus(project.id, token)
+				setStatus(s)
+				if (s.status === "done" || s.status === "error") {
+					if (pollRef.current) clearInterval(pollRef.current)
+				}
+			} catch {
+				if (pollRef.current) clearInterval(pollRef.current)
+			}
+		}, 1200)
+	}
+
+	const handleAnalyze = async () => {
+		setIsStarting(true)
+		setError(undefined)
+		try {
+			await api.reindexProject(project.id, token)
+			setStatus({ status: "running", current: 0, total: 0, current_file: null })
+			startPolling()
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Başlatılamadı.")
+		} finally {
+			setIsStarting(false)
+		}
+	}
+
+	if (status?.status === "running") {
+		const pct = status.total > 0 ? Math.round((status.current / status.total) * 100) : 0
+		return (
+			<div className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-slate-500 border border-slate-200">
+				<LoaderCircleIcon className="size-3.5 animate-spin text-indigo-500" />
+				<span>
+					%{pct} ({status.current}/{status.total})
+				</span>
+			</div>
+		)
+	}
+
+	if (status?.status === "done") {
+		return (
+			<div className="flex items-center gap-1">
+				<span className="text-xs text-emerald-600 px-1">
+					✓ {status.result?.chunks_written ?? 0} chunk
+				</span>
+				<button
+					className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 border border-slate-200"
+					onClick={onViewChunks}
+					type="button">
+					Analizi Gör
+				</button>
+				<button
+					className="text-slate-400 hover:text-indigo-600 px-1"
+					disabled={isStarting}
+					onClick={handleAnalyze}
+					title="Yeniden analiz et"
+					type="button">
+					<SearchIcon className="size-3.5" />
+				</button>
+			</div>
+		)
+	}
+
+	return (
+		<button
+			className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 border border-slate-200 disabled:opacity-50"
+			disabled={isStarting}
+			onClick={handleAnalyze}
+			type="button">
+			<SearchIcon className="size-3.5" />
+			{error ? "Tekrar Dene" : isStarting ? "Başlatılıyor..." : "Analizle"}
+		</button>
+	)
+}
+
+function ChunksModal({
+	project,
+	token,
+	onClose,
+}: {
+	project: Project
+	token: string
+	onClose: () => void
+}) {
+	const [chunks, setChunks] = useState<ProjectChunk[]>([])
+	const [isLoading, setIsLoading] = useState(true)
+	const [error, setError] = useState<string | undefined>(undefined)
+
+	useEffect(() => {
+		api
+			.projectChunks(project.id, token)
+			.then((r) => setChunks(r.chunks))
+			.catch((err) => setError(err instanceof Error ? err.message : "Chunk'lar alınamadı."))
+			.finally(() => setIsLoading(false))
+	}, [project.id, token])
+
+	return (
+		<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+			<div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-xl">
+				<h2 className="text-base font-semibold text-slate-900 mb-1">Analiz Edilen İçerik</h2>
+				<p className="text-xs text-slate-500 mb-4">{project.name} — RAG'e indekslenmiş chunk'lar</p>
+
+				{isLoading ? (
+					<div className="flex justify-center py-12">
+						<LoaderCircleIcon className="size-5 animate-spin text-slate-400" />
+					</div>
+				) : error ? (
+					<p className="text-sm text-red-600">{error}</p>
+				) : chunks.length === 0 ? (
+					<p className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-sm text-slate-400">
+						Henüz hiçbir chunk indekslenmemiş.
+					</p>
+				) : (
+					<div className="flex flex-col gap-2 max-h-96 overflow-y-auto">
+						{chunks.map((c, i) => (
+							<div className="rounded-lg border border-slate-200 p-2.5 text-xs" key={`${c.file_path}-${i}`}>
+								<div className="flex items-center gap-2 mb-1">
+									<span className="font-mono text-slate-700 truncate">{c.file_path}</span>
+									{c.chunk_type && (
+										<span className="shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-indigo-700">
+											{CHUNK_TYPE_LABELS[c.chunk_type] ?? c.chunk_type}
+											{c.name ? `: ${c.name}` : ""}
+										</span>
+									)}
+								</div>
+								<pre className="whitespace-pre-wrap font-mono text-slate-500 bg-slate-50 rounded p-2 max-h-24 overflow-y-auto">
+									{c.snippet}
+								</pre>
+							</div>
+						))}
+					</div>
+				)}
+
+				<div className="flex justify-end mt-4">
+					<button className="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100" onClick={onClose} type="button">
+						Kapat
+					</button>
+				</div>
+			</div>
+		</div>
+	)
+}
+
 function DeleteProjectModal({
 	project,
 	onClose,
@@ -988,6 +1173,7 @@ export function ManagerDashboard() {
 	const [addMemberProject, setAddMemberProject] = useState<Project | null>(null)
 	const [deletingProject, setDeletingProject] = useState<Project | null>(null)
 	const [fileAccessProject, setFileAccessProject] = useState<Project | null>(null)
+	const [chunksProject, setChunksProject] = useState<Project | null>(null)
 	const [activeTab, setActiveTab] = useState<Tab>("projects")
 
 	const loadData = async () => {
@@ -1142,6 +1328,11 @@ export function ManagerDashboard() {
 												<KeyRoundIcon className="size-3.5" />
 												Erişimler
 											</button>
+											<AnalyzeControl
+												onViewChunks={() => setChunksProject(p)}
+												project={p}
+												token={user.token}
+											/>
 											<button
 												className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50"
 												onClick={() => openProjectInVSCode(p.id, user.token)}
@@ -1188,6 +1379,10 @@ export function ManagerDashboard() {
 
 			{fileAccessProject && (
 				<FileAccessModal onClose={() => setFileAccessProject(null)} project={fileAccessProject} />
+			)}
+
+			{chunksProject && user && (
+				<ChunksModal onClose={() => setChunksProject(null)} project={chunksProject} token={user.token} />
 			)}
 
 			{deletingProject && (
