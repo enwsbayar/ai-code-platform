@@ -62,6 +62,22 @@ try {
                    "Degisiklik gerekiyorsa kullaniciya Web Panelinden izin talebi olusturmasini soyle."
         }
     }
+
+    # Referans proje hatirlatmasi: kullanici panelde bu projeyi baska (onceden
+    # analiz edilmis) bir projeye bagladiysa, kod yazmadan once o projenin
+    # RAG'e indexlenmis icerigine (konvansiyonlar, benzer fonksiyonlar) bakmasi
+    # icin hatirlatiliyor. Otomatik degil - model kullanici acikca istemese
+    # bile arama yapmayi SECMELI, aksi halde referansin hicbir etkisi olmuyordu
+    # (canli testte yakalandi: index_roots'a eklenmis olmasi Cline'i kendiliginden
+    # arama yaptirmiyordu, sadece arasa oray da tarayabiliyordu).
+    if ($acl.based_on_project_name) {
+        $refNote = "REFERANS_PROJE: Bu proje '$($acl.based_on_project_name)' projesini referans aliyor " +
+                   "(onceden analiz edilmis/RAG'e indexlenmis). Kod yazmaya baslamadan once, ozellikle " +
+                   "kullanicinin istegi belirsizse, RAG arama arac(lar)ini kullanarak '$($acl.based_on_project_name)' " +
+                   "projesindeki ilgili kodu/konvansiyonlari incele ve aynı desende ilerlemeye calis. " +
+                   "'$($acl.based_on_project_name)' projesinin dosyalarina ASLA YAZMA - sadece referans olarak oku."
+        $ctx = if ($ctx) { "$ctx`n`n$refNote" } else { $refNote }
+    }
 } catch {
     # Baglanti yoksa sessizce gec - kisitlama zaten OS seviyesinde uygulandi.
 }
