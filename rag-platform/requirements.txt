@@ -12,3 +12,8 @@ pyyaml>=6.0
 # kadar son 1.x surumune sabitlendi.
 mcp==1.29.0
 psycopg2-binary==2.9.12
+# mcp==1.29.0'in kendi bagimliliklari (starlette/uvicorn) backend'deki tam
+# pinlerle (0.111.0/0.29.0) cakisiyor - burada gevsek araliklar kullanilir,
+# pip mcp ile uyumlu bir surum secer.
+fastapi>=0.111
+uvicorn>=0.29

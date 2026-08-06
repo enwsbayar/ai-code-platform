@@ -1,6 +1,7 @@
 import os
 import json
 import ipaddress
+import requests
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from fastapi import FastAPI, HTTPException, Header, Depends, Request
@@ -40,6 +41,10 @@ CODE_COLLECTION = "code_chunks"
 DOC_COLLECTION = "doc_chunks"
 CODEBASE_SOURCE_TYPE = "codebase"
 DOC_SOURCE_TYPES = ("coding_standard", "adr", "security_rule", "api_standard", "naming_rule", "project_document")
+
+# rag-platform/api_server.py (bare-host, ayrı süreç) - "Analizle" tetikleme,
+# ilerleme sorgusu ve chunk listesi için. Aynı host.docker.internal deseni.
+REINDEX_API_HOST = os.getenv("REINDEX_API_HOST", "http://host.docker.internal:8100")
 
 
 def _host_join(root: str, name: str) -> str:
@@ -942,6 +947,84 @@ def apply_project_path_fixes(project_id: int, request: ApplyPathFixesRequest, us
 
     results = apply_path_fixes(container_path, [f.model_dump() for f in request.fixes])
     return {"results": results}
+
+def _get_project_for_reindex(cursor, project_id: int) -> dict:
+    cursor.execute("SELECT id, name, workspace_path FROM projects WHERE id = %s", (project_id,))
+    project = cursor.fetchone()
+    if not project:
+        raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+    if not project["workspace_path"]:
+        raise HTTPException(status_code=409, detail="Bu proje için workspace_path ayarlanmamış.")
+    return project
+
+@app.post("/projects/{project_id}/reindex")
+def reindex_project(project_id: int, user: dict = Depends(require_manager)):
+    # Asil indeksleme bare-host rag-platform surecinde (api_server.py) calisir -
+    # backend sadece tetikleyip aninda doner, ilerleme ayri bir uctan poll edilir
+    # (bkz. GET /projects/{id}/reindex-status). Ayni host.docker.internal deseni
+    # QDRANT_HOST/OLLAMA_LLM_HOST'ta zaten kullaniliyor.
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        project = _get_project_for_reindex(cursor, project_id)
+    finally:
+        cursor.close()
+        conn.close()
+
+    try:
+        resp = requests.post(
+            f"{REINDEX_API_HOST}/index",
+            json={"project_name": project["name"], "workspace_path": project["workspace_path"]},
+            timeout=10,
+        )
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"rag-platform'a ulaşılamadı: {exc}")
+
+    if resp.status_code == 409:
+        raise HTTPException(status_code=409, detail="Bu proje için indeksleme zaten çalışıyor.")
+    if not resp.ok:
+        raise HTTPException(status_code=502, detail=f"İndeksleme başlatılamadı: {resp.text}")
+    return resp.json()
+
+@app.get("/projects/{project_id}/reindex-status")
+def get_reindex_status(project_id: int, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        project = _get_project_for_reindex(cursor, project_id)
+    finally:
+        cursor.close()
+        conn.close()
+
+    try:
+        resp = requests.get(f"{REINDEX_API_HOST}/index/{project['name']}/progress", timeout=10)
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"rag-platform'a ulaşılamadı: {exc}")
+    if not resp.ok:
+        raise HTTPException(status_code=502, detail=f"İlerleme alınamadı: {resp.text}")
+    return resp.json()
+
+@app.get("/projects/{project_id}/chunks")
+def get_project_chunks(project_id: int, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        project = _get_project_for_reindex(cursor, project_id)
+    finally:
+        cursor.close()
+        conn.close()
+
+    try:
+        resp = requests.get(
+            f"{REINDEX_API_HOST}/index/{project['name']}/chunks",
+            params={"workspace_path": project["workspace_path"]},
+            timeout=15,
+        )
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"rag-platform'a ulaşılamadı: {exc}")
+    if not resp.ok:
+        raise HTTPException(status_code=502, detail=f"Chunk'lar alınamadı: {resp.text}")
+    return resp.json()
 
 @app.get("/permission-requests/mine")
 def list_my_permission_requests(user: dict = Depends(get_current_user)):

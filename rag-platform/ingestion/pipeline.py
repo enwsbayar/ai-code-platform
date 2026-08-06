@@ -7,6 +7,7 @@ calistirma sonunda budanir (pruning).
 """
 
 import hashlib
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -146,7 +147,7 @@ def _index_file(path: Path, root: Path) -> int:
     return len(points)
 
 
-def run(root: str | Path) -> dict:
+def run(root: str | Path, on_progress: Callable[[int, int, str], None] | None = None) -> dict:
     root = Path(root).resolve()
     index_root = str(root)
     ensure_collections()
@@ -160,8 +161,11 @@ def run(root: str | Path) -> dict:
 
     total = len(files)
     for i, path in enumerate(files, start=1):
+        rel = path.relative_to(root).as_posix()
         pct = i / total * 100 if total else 100
-        print(f"[ingest {i}/{total} - %{pct:.0f}] {path.relative_to(root).as_posix()}")
+        print(f"[ingest {i}/{total} - %{pct:.0f}] {rel}")
+        if on_progress:
+            on_progress(i, total, rel)
         try:
             n = _index_file(path, root)
         except Exception as exc:  # bir dosyadaki hata tum indexlemeyi durdurmasin
