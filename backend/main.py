@@ -1639,3 +1639,21 @@ def record_audit_event(request: AuditEventRequest, user: dict = Depends(get_curr
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+# Hesap Makinesi Endpoint'leri
+from calculator import calculate
+
+@app.post("/calculator/calculate")
+def calculator_endpoint(operation: str, a: float, b: float):
+    \"\"\"Temel matematiksel islemler icin hesap makinesi.\"\"\"
+    result = calculate(operation, a, b)
+    return {"operation": operation, "a": a, "b": b, "result": result}
+
+@app.get("/calculator/help")
+def calculator_help():
+    \"\"\"Hesap makinesi yardim endpoint'i.\"\"\"
+    return {
+        "message": "Hesap makinesi API'sina hos geldiniz",
+        "operations": ["add", "subtract", "multiply", "divide"],
+        "usage": "POST /calculator/calculate?operation=add&a=5&b=3"
+    }
