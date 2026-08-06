@@ -103,3 +103,10 @@ CREATE INDEX idx_audit_project_ts ON ai_audit_log (project_id, ts DESC);
 -- oturumu kapaliyken Cline'in yazma denemeleri reddedilir (bkz. backend/main.py
 -- login/logout/check_permission).
 ALTER TABLE users ADD COLUMN panel_session_active BOOLEAN NOT NULL DEFAULT false;
+
+-- Referans proje iliskisi: bir proje, ice aktarilip analiz edilmis (RAG'e
+-- indexlenmis) baska bir projeyi REFERANS alarak sifirdan olusturulabilir.
+-- Salt mantiksal bir bag - fiziksel olarak iki proje workspace/ altinda ayri
+-- kardes klasorlerdir. SET NULL: referans verilen proje silinirse bu projenin
+-- kendisi silinmemeli, sadece referansi bosa duser.
+ALTER TABLE projects ADD COLUMN based_on_project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL;
