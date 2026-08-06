@@ -37,12 +37,15 @@ def retrieve(
 ) -> list[dict]:
     """Sorguyu embed edip Qdrant'ta arar.
 
-    Kod ve dokuman chunk'lari farkli embedding modelleriyle (all-minilm vs
-    nomic-embed-text) uretildigi icin cosine skorlari birbirine gore
-    kalibre degil - ikisini tek bir havuzda toplayip ham skora gore
-    siralamak yanlis sonuc verir (bir modelin skorlari sistematik olarak
-    digerinden yuksek/dusuk cikabilir, alakasiz bir kaynak turu digerini
-    haksiz yere eleyebilir). Bunun yerine her collection'dan ayri ayri
+    Kod ve dokuman chunk'lari ayni embed modelini (bge-m3) kullansa da ayri
+    collection'larda tutulur (metadata/filtreleme - chunk_type, source_type,
+    language - ve /chunks izleme ekrani bu ayrimla calisiyor). Onceden
+    (all-minilm vs nomic-embed-text) farkli modellerin skorlari kalibre
+    degildi - ikisini tek havuzda toplayip ham skora gore siralamak yanlis
+    sonuc verirdi (bir modelin skorlari sistematik olarak digerinden
+    yuksek/dusuk cikabilir, alakasiz bir kaynak turu digerini haksiz yere
+    eleyebilir). Artik ayni model oldugu icin bu risk yok, ama her
+    collection'dan ayri ayri
     top_k alinip birlestirilir; her biri kendi embedding uzayi icinde
     dogru siralanmis olur.
 

@@ -96,9 +96,15 @@ Kod yazmadan once ilgili MCP arac(lar)ini cagirin:
 - `search_coding_standards` - kodlama standartlari
 - `search_naming_rules` - adlandirma kurallari
 - `search_security_rules` - guvenlik kurallari
+- `search_codebase` - proje kod tabaninda (fonksiyon/class/metod) arama; bu proje bir
+  referans projeye bagliysa (bkz. REFERANS_PROJE notu), referans projenin indexlenmis
+  kodu da bu aramanin kapsamindadir
 
 Bu proje icin ilgili kurumsal standartlar, her promptunuzda otomatik olarak baglama
 ekleniyor (UserPromptSubmit hook'u) - ayrica arama yapmaniz cogu zaman gerekmez.
+Ayni sekilde, bu proje bir referans projeye bagliysa, o projeden alakali kod
+parcalari da promptunuza gore otomatik olarak baglama eklenir. Yine de belirli bir
+fonksiyon/isim arastirmak isterseniz `search_codebase`'i dogrudan cagirabilirsiniz.
 """
 
 
