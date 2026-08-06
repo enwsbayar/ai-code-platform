@@ -17,7 +17,6 @@ from email_service import generate_code, send_verification_code
 from llm_organizer import plan_classification, apply_classification
 from path_analyzer import analyze_path_issues, apply_path_fixes
 
-SELF_ASSIGNABLE_ROLES = {"frontend", "backend"}
 CODE_EXPIRY_MINUTES = 10
 # Container-ici yol (bu surecin kendi os.makedirs() cagrilari icin - backend genelde
 # docker-compose icinde calisiyor, WORKSPACE_ROOT orada "/workspace" olarak eziliyor).
@@ -131,7 +130,6 @@ class SetPasswordRequest(BaseModel):
     email: str
     password: str
     code: str
-    role: Optional[str] = None
 
 class RequestCodeRequest(BaseModel):
     email: str
@@ -167,6 +165,16 @@ class ApprovePermissionRequest(BaseModel):
 class AddProjectMemberRequest(BaseModel):
     user_id: int
 
+class CreateFilePatternRequest(BaseModel):
+    role_id: int
+    folder_path: str
+    can_read: bool = True
+    can_write: bool = False
+
+class UpdateFilePatternRequest(BaseModel):
+    can_read: Optional[bool] = None
+    can_write: Optional[bool] = None
+
 class PathFixItem(BaseModel):
     file_path: str
     old_text: str
@@ -182,6 +190,9 @@ class CreateUserRequest(BaseModel):
     role_name: str
     title: Optional[str] = None
     department: Optional[str] = None
+
+class CreateRoleRequest(BaseModel):
+    name: str
 
 class PermissionCheckRequest(BaseModel):
     os_username: str
@@ -452,10 +463,6 @@ def set_password(request: SetPasswordRequest):
         if not user:
             raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
 
-        if request.role is not None and user["role_name"] == "manager":
-            # Mevcut rolü zaten manager olan bir hesabın rolü bu uçtan asla değiştirilemez.
-            raise HTTPException(status_code=400, detail="Bu hesabın rolü değiştirilemez.")
-
         cursor.execute(
             """
             SELECT id FROM password_reset_codes
@@ -473,45 +480,21 @@ def set_password(request: SetPasswordRequest):
 
         hashed = hash_password(request.password)
 
-        if request.role is not None:
-            if request.role not in SELF_ASSIGNABLE_ROLES:
-                raise HTTPException(status_code=400, detail="Geçersiz rol seçimi.")
-
-            cursor.execute("SELECT id FROM roles WHERE name = %s", (request.role,))
-            role = cursor.fetchone()
-            if not role:
-                raise HTTPException(status_code=400, detail="Geçersiz rol seçimi.")
-
-            cursor.execute(
-                "UPDATE users SET password_hash = %s, is_password_set = true, role_id = %s WHERE email = %s",
-                (hashed, role["id"], request.email)
-            )
-        else:
-            cursor.execute(
-                "UPDATE users SET password_hash = %s, is_password_set = true WHERE email = %s",
-                (hashed, request.email)
-            )
+        # Rol burada asla degistirilmiyor - manager kullaniciyi olustururken
+        # (POST /users) zaten kesin bir rol atamis oluyor, bu uc yalnizca
+        # sifre belirleme/sifirlama icin (bkz. faz1.md-oncesi "kendi rolunu
+        # sec" akisinin kaldirilma gerekcesi - canli testte, bir manager'in
+        # "guest" olarak olusturdugu bir kullanicinin rolu, bu kullanici ilk
+        # girisinde rol secip sifresini belirledikten sonra sessizce "frontend"e
+        # donmustu, cunku bu uc rol_id'yi ezip yaziyordu).
+        cursor.execute(
+            "UPDATE users SET password_hash = %s, is_password_set = true WHERE email = %s",
+            (hashed, request.email)
+        )
 
         conn.commit()
 
         return {"message": "Şifre başarıyla belirlendi."}
-
-    finally:
-        cursor.close()
-        conn.close()
-
-@app.get("/roles/assignable")
-def get_assignable_roles():
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    try:
-        cursor.execute(
-            "SELECT id, name FROM roles WHERE name = ANY(%s) ORDER BY name",
-            (list(SELF_ASSIGNABLE_ROLES),)
-        )
-        roles = cursor.fetchall()
-        return roles
 
     finally:
         cursor.close()
@@ -553,6 +536,59 @@ def list_roles(user: dict = Depends(require_manager)):
         cursor.close()
         conn.close()
 
+@app.post("/roles")
+def create_role(request: CreateRoleRequest, user: dict = Depends(require_manager)):
+    # Yeni rol, mevcut projelerde otomatik hicbir role_file_patterns satiri
+    # ALMAZ - create_project'teki 5 satirlik varsayilan yalnizca frontend/
+    # backend/manager isimlerini biliyor. Manager bu rolu projelere Erisimler
+    # panelinden (POST /projects/{id}/file-patterns) elle eklemeli - bu, bu
+    # ozelligin butun amaci (otomatik degil, manuel erisim).
+    name = request.name.strip().lower()
+    if not name:
+        raise HTTPException(status_code=400, detail="Rol adı boş olamaz.")
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        try:
+            cursor.execute("INSERT INTO roles (name) VALUES (%s) RETURNING id, name", (name,))
+        except psycopg2.errors.UniqueViolation:
+            conn.rollback()
+            raise HTTPException(status_code=400, detail=f"'{name}' rolü zaten var.")
+        role = cursor.fetchone()
+        conn.commit()
+        return role
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.delete("/roles/{role_id}")
+def delete_role(role_id: int, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM roles WHERE id = %s", (role_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Rol bulunamadı.")
+
+        try:
+            # roles.id'ye referans veren users.role_id / role_file_patterns.role_id
+            # ON DELETE CASCADE DEGIL (bilerek - bir rolu yanlislikla silmek
+            # kullanicilari veya erisim kurallarini sessizce goturmemeli).
+            cursor.execute("DELETE FROM roles WHERE id = %s", (role_id,))
+        except psycopg2.errors.ForeignKeyViolation:
+            conn.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail="Bu rol kullanımda (bu role sahip kullanıcılar ya da tanımlı erişim kuralları var) - "
+                       "önce onları kaldırın ya da başka bir role taşıyın.",
+            )
+        conn.commit()
+        return {"message": "Rol silindi."}
+    finally:
+        cursor.close()
+        conn.close()
+
 @app.post("/users")
 def create_user(request: CreateUserRequest, user: dict = Depends(require_manager)):
     # sync_users.py'nin (users.json -> DB) panelden yapilan tek-kullanicilik esdegeri.
@@ -585,6 +621,42 @@ def create_user(request: CreateUserRequest, user: dict = Depends(require_manager
         conn.commit()
         return {**created, "role_name": request.role_name}
 
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.delete("/users/{user_id}")
+def delete_user(user_id: int, user: dict = Depends(require_manager)):
+    if user_id == int(user["sub"]):
+        raise HTTPException(status_code=400, detail="Kendi hesabınızı silemezsiniz.")
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM users WHERE id = %s", (user_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Kullanıcı bulunamadı.")
+
+        # ai_audit_log.user_id CASCADE degil (audit gecmisi kalici olmali, delete_project
+        # ile ayni ilke) - kullaniciyi silmeden once referansini NULL'a cekiyoruz.
+        cursor.execute("UPDATE ai_audit_log SET user_id = NULL WHERE user_id = %s", (user_id,))
+        # Proje uyeligi/izin talepleri kalici bir kayit degil - kullanici artik yoksa
+        # bunlarin da bir anlami kalmiyor, silmeden once temizleniyor.
+        cursor.execute("DELETE FROM project_members WHERE user_id = %s", (user_id,))
+        cursor.execute("DELETE FROM permission_requests WHERE requested_by = %s", (user_id,))
+        cursor.execute("UPDATE permission_requests SET reviewed_by = NULL WHERE reviewed_by = %s", (user_id,))
+
+        try:
+            cursor.execute("DELETE FROM users WHERE id = %s", (user_id,))
+        except psycopg2.errors.ForeignKeyViolation:
+            conn.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail="Bu kullanıcı bir veya daha fazla projenin oluşturucusu - önce o projeleri silin "
+                       "ya da sahipliğini değiştirin.",
+            )
+        conn.commit()
+        return {"message": "Kullanıcı silindi."}
     finally:
         cursor.close()
         conn.close()
@@ -1001,6 +1073,115 @@ def add_project_member(project_id: int, request: AddProjectMemberRequest, user: 
 
         return member or {"message": "Kullanıcı zaten proje üyesi."}
 
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.get("/projects/{project_id}/file-patterns")
+def list_file_patterns(project_id: int, user: dict = Depends(require_manager)):
+    # role_file_patterns: "kim hangi klasore erisebilir" bilgisinin tutuldugu
+    # ayri tablo - create_project bunu rol basina otomatik/sabit 5 satirla
+    # doldurur, burasi manager'in bunlari elle goruntuleyip duzenlemesini saglar.
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        cursor.execute(
+            """
+            SELECT rfp.id, rfp.role_id, r.name AS role_name, rfp.folder_path, rfp.can_read, rfp.can_write
+            FROM role_file_patterns rfp
+            JOIN roles r ON r.id = rfp.role_id
+            WHERE rfp.project_id = %s
+            ORDER BY r.name, rfp.folder_path
+            """,
+            (project_id,)
+        )
+        return cursor.fetchall()
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.post("/projects/{project_id}/file-patterns")
+def create_file_pattern(project_id: int, request: CreateFilePatternRequest, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        cursor.execute("SELECT id FROM roles WHERE id = %s", (request.role_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=400, detail="Geçersiz rol.")
+
+        cursor.execute(
+            """
+            INSERT INTO role_file_patterns (role_id, project_id, folder_path, can_read, can_write)
+            VALUES (%s, %s, %s, %s, %s)
+            RETURNING id, role_id, folder_path, can_read, can_write
+            """,
+            (request.role_id, project_id, request.folder_path, request.can_read, request.can_write)
+        )
+        pattern = cursor.fetchone()
+        conn.commit()
+
+        cursor.execute("SELECT name FROM roles WHERE id = %s", (request.role_id,))
+        pattern["role_name"] = cursor.fetchone()["name"]
+        return pattern
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.patch("/projects/{project_id}/file-patterns/{pattern_id}")
+def update_file_pattern(
+    project_id: int, pattern_id: int, request: UpdateFilePatternRequest, user: dict = Depends(require_manager)
+):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        updates = []
+        params = []
+        if request.can_read is not None:
+            updates.append("can_read = %s")
+            params.append(request.can_read)
+        if request.can_write is not None:
+            updates.append("can_write = %s")
+            params.append(request.can_write)
+        if not updates:
+            raise HTTPException(status_code=400, detail="Güncellenecek bir alan belirtilmedi.")
+
+        params.extend([pattern_id, project_id])
+        cursor.execute(
+            f"UPDATE role_file_patterns SET {', '.join(updates)} WHERE id = %s AND project_id = %s "
+            "RETURNING id, role_id, folder_path, can_read, can_write",
+            params
+        )
+        pattern = cursor.fetchone()
+        if not pattern:
+            raise HTTPException(status_code=404, detail="Kural bulunamadı.")
+        conn.commit()
+        return pattern
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.delete("/projects/{project_id}/file-patterns/{pattern_id}")
+def delete_file_pattern(project_id: int, pattern_id: int, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "DELETE FROM role_file_patterns WHERE id = %s AND project_id = %s RETURNING id",
+            (pattern_id, project_id)
+        )
+        deleted = cursor.fetchone()
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Kural bulunamadı.")
+        conn.commit()
+        return {"message": "Kural silindi."}
     finally:
         cursor.close()
         conn.close()

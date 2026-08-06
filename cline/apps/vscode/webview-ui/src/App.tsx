@@ -84,8 +84,8 @@ const AppContent = () => {
 					mode={setPasswordMode}
 					onBack={() => setAuthScreen("login")}
 					onRequestCode={requestCode}
-					onSetPassword={async (email, code, password, role) => {
-						const success = await setPassword(email, code, password, role)
+					onSetPassword={async (email, code, password) => {
+						const success = await setPassword(email, code, password)
 						if (success) {
 							setAuthScreen("login")
 						}

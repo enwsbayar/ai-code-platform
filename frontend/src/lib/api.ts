@@ -125,6 +125,15 @@ export interface AuditLogEntry {
 	latency_ms: number | null
 }
 
+export interface FilePattern {
+	id: number
+	role_id: number
+	role_name: string
+	folder_path: string
+	can_read: boolean
+	can_write: boolean
+}
+
 export interface RagCollectionStatus {
 	source_type: string
 	chunk_count: number
@@ -180,20 +189,27 @@ export const api = {
 			body: JSON.stringify({ email }),
 		}),
 
-	setPassword: (email: string, code: string, password: string, role?: string) =>
+	setPassword: (email: string, code: string, password: string) =>
 		request<{ message: string }>("/auth/set-password", {
 			method: "POST",
-			body: JSON.stringify({ email, code, password, role: role ?? null }),
+			body: JSON.stringify({ email, code, password }),
 		}),
-
-	assignableRoles: () => request<AssignableRole[]>("/roles/assignable"),
 
 	listUsers: (token: string) => request<UserItem[]>("/users", {}, token),
 
 	allRoles: (token: string) => request<AssignableRole[]>("/roles", {}, token),
 
+	createRole: (name: string, token: string) =>
+		request<AssignableRole>("/roles", { method: "POST", body: JSON.stringify({ name }) }, token),
+
+	deleteRole: (roleId: number, token: string) =>
+		request<{ message: string }>(`/roles/${roleId}`, { method: "DELETE" }, token),
+
 	createUser: (payload: CreateUserPayload, token: string) =>
 		request<UserItem>("/users", { method: "POST", body: JSON.stringify(payload) }, token),
+
+	deleteUser: (userId: number, token: string) =>
+		request<{ message: string }>(`/users/${userId}`, { method: "DELETE" }, token),
 
 	addMember: (projectId: number, userId: number, token: string) =>
 		request<{ message?: string }>(
@@ -232,6 +248,39 @@ export const api = {
 
 	deleteProject: (projectId: number, token: string) =>
 		request<{ message: string }>(`/projects/${projectId}`, { method: "DELETE" }, token),
+
+	listFilePatterns: (projectId: number, token: string) =>
+		request<FilePattern[]>(`/projects/${projectId}/file-patterns`, {}, token),
+
+	createFilePattern: (
+		projectId: number,
+		payload: { role_id: number; folder_path: string; can_read: boolean; can_write: boolean },
+		token: string,
+	) =>
+		request<FilePattern>(
+			`/projects/${projectId}/file-patterns`,
+			{ method: "POST", body: JSON.stringify(payload) },
+			token,
+		),
+
+	updateFilePattern: (
+		projectId: number,
+		patternId: number,
+		payload: { can_read?: boolean; can_write?: boolean },
+		token: string,
+	) =>
+		request<FilePattern>(
+			`/projects/${projectId}/file-patterns/${patternId}`,
+			{ method: "PATCH", body: JSON.stringify(payload) },
+			token,
+		),
+
+	deleteFilePattern: (projectId: number, patternId: number, token: string) =>
+		request<{ message: string }>(
+			`/projects/${projectId}/file-patterns/${patternId}`,
+			{ method: "DELETE" },
+			token,
+		),
 
 	applyPathFixes: (projectId: number, fixes: Omit<PathIssue, "id" | "description">[], token: string) =>
 		request<{ results: PathFixResult[] }>(

@@ -6,7 +6,7 @@ interface EnterpriseAuthContextType {
 	error: string | undefined
 	login: (username: string, password: string) => Promise<void>
 	requestCode: (email: string) => Promise<{ success: boolean; currentRoleName?: string }>
-	setPassword: (email: string, code: string, password: string, role?: "frontend" | "backend") => Promise<boolean>
+	setPassword: (email: string, code: string, password: string) => Promise<boolean>
 	logout: () => void
 }
 
@@ -108,16 +108,11 @@ async function apiRequestCode(email: string): Promise<{ role_name: string }> {
 	return response.json()
 }
 
-async function apiSetPassword(
-	email: string,
-	code: string,
-	password: string,
-	role?: "frontend" | "backend",
-): Promise<void> {
+async function apiSetPassword(email: string, code: string, password: string): Promise<void> {
 	const response = await fetch("http://localhost:8000/auth/set-password", {
 		method: "POST",
 		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify({ email, code, password, role: role ?? null }),
+		body: JSON.stringify({ email, code, password }),
 	})
 
 	if (!response.ok) {
@@ -232,11 +227,11 @@ export function EnterpriseAuthProvider({ children }: { children: ReactNode }) {
 	// Kimlik doğrulamadan bağımsız: login ekranındaki "Hesap Oluştur" / "Şifremi Unuttum"
 	// akışından, e-postaya gönderilen kod doğrulandıktan sonra çağrılır.
 	const setPassword = useCallback(
-		async (email: string, code: string, password: string, role?: "frontend" | "backend") => {
+		async (email: string, code: string, password: string) => {
 			setIsLoading(true)
 			setError(undefined)
 			try {
-				await apiSetPassword(email, code, password, role)
+				await apiSetPassword(email, code, password)
 				return true
 			} catch (err) {
 				setError(err instanceof Error ? err.message : "Şifre belirlenemedi.")
