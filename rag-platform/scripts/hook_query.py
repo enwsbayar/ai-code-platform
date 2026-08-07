@@ -5,6 +5,16 @@ Cline'in kendi kendine search_* MCP tool'larini cagirmasina guvenmek yerine
 baglam enjeksiyonu icin kullanilir. stdout'a yalnizca duz metin (chunk'lar) yazar -
 hook script bunu contextModification olarak Cline'a doner.
 
+Kod chunk'lari varsayilan olarak DAHIL DEGIL (include_code=False) - sadece
+kurumsal dokuman turleri icin tasarlandi. Ancak proje bir referans projeye
+bagliysa (based_on_project_id), kod aramasi da zorunlu olarak acilir: aksi
+halde referans projenin RAG'e indexlenmis kodu hicbir zaman otomatik
+enjekte edilmiyor, ve TaskStart'taki REFERANS_PROJE hatirlatmasi tek
+basina yetersiz kaliyor - modelin kendiliginden search_codebase cagirmasina
+guvenmek gerekiyor, bu da ayni Faz 0.3 sorununun bir baska gorunumu (canli
+testte dogrulandi: model hic search_codebase cagirmadan referans projeyle
+alakasiz bir kod uretti).
+
 Kullanim:
     python hook_query.py "kullanicinin promptu"
 
@@ -33,10 +43,11 @@ def main() -> None:
         print(f"[hook_query] kimlik cozulemedi: {exc}", file=sys.stderr)
         return
 
+    include_code = bool(identity.reference_workspace_path)
     try:
         chunks = retrieve(
             query, identity.index_roots, top_k=5,
-            include_code=False, include_docs=True,
+            include_code=include_code, include_docs=True,
         )
     except Exception as exc:  # Qdrant/Ollama erisilemezse hook fail-open kalmali
         print(f"[hook_query] retrieval basarisiz: {exc}", file=sys.stderr)

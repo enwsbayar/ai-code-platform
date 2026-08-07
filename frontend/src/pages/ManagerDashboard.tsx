@@ -7,11 +7,12 @@ import {
 	LoaderCircleIcon,
 	LogOutIcon,
 	PlusIcon,
+	SearchIcon,
 	Trash2Icon,
 	UserPlusIcon,
 	XIcon,
 } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useAuth } from "../context/AuthContext"
 import {
 	api,
@@ -22,22 +23,22 @@ import {
 	type PathFixResult,
 	type PendingPermissionRequest,
 	type Project,
+	type ProjectChunk,
+	type ReindexStatus,
 	type UserItem,
 } from "../lib/api"
 import { openProjectInVSCode } from "../lib/vscode"
 import { AuditPage } from "./AuditPage"
-import { DocumentsPage } from "./DocumentsPage"
 import { RolesPage } from "./RolesPage"
 import { UsersPage } from "./UsersPage"
 
-type Tab = "projects" | "users" | "roles" | "audit" | "documents"
+type Tab = "projects" | "users" | "roles" | "audit"
 
 const TABS: { id: Tab; label: string }[] = [
 	{ id: "projects", label: "Projeler" },
 	{ id: "users", label: "Kullanıcılar" },
 	{ id: "roles", label: "Roller" },
 	{ id: "audit", label: "Audit" },
-	{ id: "documents", label: "Dokümanlar" },
 ]
 
 type Duration = "1_day" | "1_week" | "1_month" | "custom"
@@ -51,11 +52,20 @@ const DURATION_LABELS: Record<Duration, string> = {
 
 type ProjectMode = "new" | "import"
 
-function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreated: (p: Project) => void }) {
+function NewProjectModal({
+	existingProjects,
+	onClose,
+	onCreated,
+}: {
+	existingProjects: Project[]
+	onClose: () => void
+	onCreated: (p: Project) => void
+}) {
 	const { user } = useAuth()
 	const [mode, setMode] = useState<ProjectMode>("new")
 	const [name, setName] = useState("")
 	const [sourcePath, setSourcePath] = useState("")
+	const [basedOnProjectId, setBasedOnProjectId] = useState<number | "">("")
 	const [isSubmitting, setIsSubmitting] = useState(false)
 	const [error, setError] = useState<string | undefined>(undefined)
 	const [createdProject, setCreatedProject] = useState<Project | null>(null)
@@ -112,6 +122,7 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 				user.token,
 				mode === "import" ? sourcePath.trim() : undefined,
 				classificationDecisions,
+				mode === "new" && basedOnProjectId !== "" ? basedOnProjectId : undefined,
 			)
 			if (project.organize_result && project.organize_result.status === "organized") {
 				setCreatedProject(project)
@@ -404,7 +415,33 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
 					</div>
 
 					{mode === "new" ? (
-						<p className="text-xs text-slate-400">FRONTEND/ ve BACKEND/ klasörleri otomatik oluşturulacak.</p>
+						<>
+							<p className="text-xs text-slate-400">FRONTEND/ ve BACKEND/ klasörleri otomatik oluşturulacak.</p>
+							{existingProjects.length > 0 && (
+								<div className="flex flex-col gap-1.5">
+									<label className="text-sm font-medium text-slate-700" htmlFor="based-on-project">
+										Referans proje (opsiyonel)
+									</label>
+									<select
+										className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+										id="based-on-project"
+										onChange={(e) => setBasedOnProjectId(e.target.value ? Number(e.target.value) : "")}
+										value={basedOnProjectId}>
+										<option value="">— Yok —</option>
+										{existingProjects.map((p) => (
+											<option key={p.id} value={p.id}>
+												{p.name}
+											</option>
+										))}
+									</select>
+									<p className="text-xs text-slate-400">
+										Seçilirse Cline bu projede çalışırken referans projenin (analiz edilmiş/RAG'e
+										indexlenmiş) koduna da bakabilir — ama ona hiçbir zaman yazamaz, sadece bu yeni
+										projeyi inşa eder.
+									</p>
+								</div>
+							)}
+						</>
 					) : (
 						<div className="flex flex-col gap-1.5">
 							<label className="text-sm font-medium text-slate-700" htmlFor="source-path">
@@ -738,6 +775,505 @@ function FileAccessModal({ project, onClose }: { project: Project; onClose: () =
 	)
 }
 
+const CHUNK_TYPE_LABELS: Record<string, string> = {
+	function: "fonksiyon",
+	class: "sınıf",
+	import: "import",
+	config: "config",
+	text: "metin",
+}
+
+function AnalyzeControl({
+	project,
+	token,
+	onViewChunks,
+}: {
+	project: Project
+	token: string
+	onViewChunks: () => void
+}) {
+	const [status, setStatus] = useState<ReindexStatus | null>(null)
+	const [isStarting, setIsStarting] = useState(false)
+	const [error, setError] = useState<string | undefined>(undefined)
+	const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
+
+	useEffect(() => {
+		// İlk açılışta zaten daha önce analiz edilmiş mi diye bir kereliğine bak -
+		// her sayfa yenilemesinde "Analizle" butonuna geri dönmesin.
+		api
+			.reindexStatus(project.id, token)
+			.then((s) => {
+				if (s.status !== "not_started") setStatus(s)
+			})
+			.catch(() => {})
+		return () => {
+			if (pollRef.current) clearInterval(pollRef.current)
+		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [project.id])
+
+	const startPolling = () => {
+		if (pollRef.current) clearInterval(pollRef.current)
+		pollRef.current = setInterval(async () => {
+			try {
+				const s = await api.reindexStatus(project.id, token)
+				setStatus(s)
+				if (s.status === "done" || s.status === "error") {
+					if (pollRef.current) clearInterval(pollRef.current)
+				}
+			} catch {
+				if (pollRef.current) clearInterval(pollRef.current)
+			}
+		}, 1200)
+	}
+
+	const handleAnalyze = async () => {
+		setIsStarting(true)
+		setError(undefined)
+		try {
+			await api.reindexProject(project.id, token)
+			setStatus({ status: "running", current: 0, total: 0, current_file: null })
+			startPolling()
+		} catch (err) {
+			setError(err instanceof Error ? err.message : "Başlatılamadı.")
+		} finally {
+			setIsStarting(false)
+		}
+	}
+
+	if (status?.status === "running") {
+		const pct = status.total > 0 ? Math.round((status.current / status.total) * 100) : 0
+		return (
+			<div className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs text-slate-500 border border-slate-200">
+				<LoaderCircleIcon className="size-3.5 animate-spin text-indigo-500" />
+				<span>
+					%{pct} ({status.current}/{status.total})
+				</span>
+			</div>
+		)
+	}
+
+	if (status?.status === "done") {
+		return (
+			<div className="flex items-center gap-1">
+				<span className="text-xs text-emerald-600 px-1">
+					✓ {status.result?.chunks_written ?? 0} chunk
+				</span>
+				<button
+					className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 border border-slate-200"
+					onClick={onViewChunks}
+					type="button">
+					Analizi Gör
+				</button>
+				<button
+					className="text-slate-400 hover:text-indigo-600 px-1"
+					disabled={isStarting}
+					onClick={handleAnalyze}
+					title="Yeniden analiz et"
+					type="button">
+					<SearchIcon className="size-3.5" />
+				</button>
+			</div>
+		)
+	}
+
+	return (
+		<button
+			className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 border border-slate-200 disabled:opacity-50"
+			disabled={isStarting}
+			onClick={handleAnalyze}
+			type="button">
+			<SearchIcon className="size-3.5" />
+			{error ? "Tekrar Dene" : isStarting ? "Başlatılıyor..." : "Analizle"}
+		</button>
+	)
+}
+
+function ChunksModal({
+	project,
+	token,
+	onClose,
+}: {
+	project: Project
+	token: string
+	onClose: () => void
+}) {
+	const [chunks, setChunks] = useState<ProjectChunk[]>([])
+	const [isLoading, setIsLoading] = useState(true)
+	const [error, setError] = useState<string | undefined>(undefined)
+
+	useEffect(() => {
+		api
+			.projectChunks(project.id, token)
+			.then((r) => setChunks(r.chunks))
+			.catch((err) => setError(err instanceof Error ? err.message : "Chunk'lar alınamadı."))
+			.finally(() => setIsLoading(false))
+	}, [project.id, token])
+
+	return (
+		<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4">
+			<div className="w-full max-w-2xl rounded-2xl bg-white p-6 shadow-xl">
+				<h2 className="text-base font-semibold text-slate-900 mb-1">Analiz Edilen İçerik</h2>
+				<p className="text-xs text-slate-500 mb-4">{project.name} — RAG'e indekslenmiş chunk'lar</p>
+
+				{isLoading ? (
+					<div className="flex justify-center py-12">
+						<LoaderCircleIcon className="size-5 animate-spin text-slate-400" />
+					</div>
+				) : error ? (
+					<p className="text-sm text-red-600">{error}</p>
+				) : chunks.length === 0 ? (
+					<p className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-sm text-slate-400">
+						Henüz hiçbir chunk indekslenmemiş.
+					</p>
+				) : (
+					<div className="flex flex-col gap-2 max-h-96 overflow-y-auto">
+						{chunks.map((c, i) => (
+							<div className="rounded-lg border border-slate-200 p-2.5 text-xs" key={`${c.file_path}-${i}`}>
+								<div className="flex items-center gap-2 mb-1">
+									<span className="font-mono text-slate-700 truncate">{c.file_path}</span>
+									{c.chunk_type && (
+										<span className="shrink-0 rounded-full bg-indigo-50 px-2 py-0.5 text-indigo-700">
+											{CHUNK_TYPE_LABELS[c.chunk_type] ?? c.chunk_type}
+											{c.name ? `: ${c.name}` : ""}
+										</span>
+									)}
+								</div>
+								<pre className="whitespace-pre-wrap font-mono text-slate-500 bg-slate-50 rounded p-2 max-h-24 overflow-y-auto">
+									{c.snippet}
+								</pre>
+							</div>
+						))}
+					</div>
+				)}
+
+				<div className="flex justify-end mt-4">
+					<button className="rounded-lg px-3 py-2 text-sm text-slate-600 hover:bg-slate-100" onClick={onClose} type="button">
+						Kapat
+					</button>
+				</div>
+			</div>
+		</div>
+	)
+}
+
+const NODE_WIDTH = 224
+const CANVAS_POSITIONS_KEY = "cline_project_canvas_positions"
+// Baglanti tutamacinin (mavi nokta) dikey merkezi: "top-6" (24px) + "size-4"
+// yuksekliginin yarisi (8px) = 32px. Onceden 24 kullaniliyordu - ok bu yuzden
+// noktanin biraz USTUNDEN cikiyordu, noktanin merkezinden degil.
+const CONNECTOR_DOT_Y = 32
+
+function ProjectNode({
+	project,
+	position,
+	token,
+	onStartMove,
+	onStartConnect,
+	onViewChunks,
+	onAddMember,
+	onFileAccess,
+	onDelete,
+	onDisconnect,
+}: {
+	project: Project
+	position: { x: number; y: number }
+	token: string
+	onStartMove: (e: React.MouseEvent, projectId: number) => void
+	onStartConnect: (e: React.MouseEvent, projectId: number) => void
+	onViewChunks: () => void
+	onAddMember: () => void
+	onFileAccess: () => void
+	onDelete: () => void
+	onDisconnect: () => void
+}) {
+	return (
+		<div
+			className="absolute rounded-xl border border-slate-200 bg-white shadow-sm select-none"
+			data-project-node-id={project.id}
+			style={{ left: position.x, top: position.y, width: NODE_WIDTH }}>
+			<div
+				className="flex items-center gap-2 rounded-t-xl bg-slate-50 px-3 py-2 border-b border-slate-100 cursor-grab active:cursor-grabbing"
+				onMouseDown={(e) => onStartMove(e, project.id)}>
+				<FolderIcon className="size-4 text-indigo-500 shrink-0" />
+				<p className="text-sm font-medium text-slate-800 truncate">{project.name}</p>
+			</div>
+			{project.based_on_project_name && (
+				<div className="flex items-center gap-1 px-3 pt-1.5">
+					<p className="text-[11px] text-indigo-500 truncate flex-1 min-w-0">
+						Referans: {project.based_on_project_name}
+					</p>
+					<button
+						className="shrink-0 text-slate-400 hover:text-red-600"
+						onClick={onDisconnect}
+						title="Bağlantıyı kaldır"
+						type="button">
+						<XIcon className="size-3" />
+					</button>
+				</div>
+			)}
+			<div className="flex flex-wrap gap-1 p-2">
+				<button
+					className="flex size-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 border border-slate-200"
+					onClick={onAddMember}
+					title="Üye Ekle"
+					type="button">
+					<UserPlusIcon className="size-3.5" />
+				</button>
+				<button
+					className="flex size-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 border border-slate-200"
+					onClick={onFileAccess}
+					title="Erişimler"
+					type="button">
+					<KeyRoundIcon className="size-3.5" />
+				</button>
+				<button
+					className="flex size-7 items-center justify-center rounded-lg text-indigo-600 hover:bg-indigo-50"
+					onClick={() => openProjectInVSCode(project.id, token)}
+					title="VS Code'da Aç"
+					type="button">
+					<ExternalLinkIcon className="size-3.5" />
+				</button>
+				<button
+					className="flex size-7 items-center justify-center rounded-lg text-red-600 hover:bg-red-50"
+					onClick={onDelete}
+					title="Sil"
+					type="button">
+					<Trash2Icon className="size-3.5" />
+				</button>
+				<div className="basis-full">
+					<AnalyzeControl onViewChunks={onViewChunks} project={project} token={token} />
+				</div>
+			</div>
+
+			{/* Baglanti tutamaci - buradan baska bir karta surukleyerek "referans proje" iliskisi kurulur. */}
+			<div
+				className="absolute -right-2 top-6 flex size-4 cursor-crosshair items-center justify-center rounded-full border-2 border-white bg-indigo-500 hover:scale-125 transition-transform"
+				onMouseDown={(e) => {
+					e.stopPropagation()
+					onStartConnect(e, project.id)
+				}}
+				title="Başka bir projeye referans vermek için buradan sürükleyin"
+			/>
+		</div>
+	)
+}
+
+function ProjectCanvas({
+	projects,
+	token,
+	onAddMember,
+	onFileAccess,
+	onViewChunks,
+	onDelete,
+	onRefresh,
+}: {
+	projects: Project[]
+	token: string
+	onAddMember: (p: Project) => void
+	onFileAccess: (p: Project) => void
+	onViewChunks: (p: Project) => void
+	onDelete: (p: Project) => void
+	onRefresh: () => void
+}) {
+	const containerRef = useRef<HTMLDivElement>(null)
+	const [positions, setPositions] = useState<Record<number, { x: number; y: number }>>(() => {
+		// F5'te grid'e sifirlanmasin diye kart konumlari tarayicida saklaniyor -
+		// sadece bu bilgisayarda/tarayicida kalici, sunucuya yazilmiyor (yalnizca
+		// based_on_project_id gercek/paylasilan veri, konumlar salt UI rahatligi).
+		try {
+			const raw = localStorage.getItem(CANVAS_POSITIONS_KEY)
+			return raw ? JSON.parse(raw) : {}
+		} catch {
+			return {}
+		}
+	})
+	const dragState = useRef<{ mode: "move" | "connect"; projectId: number; offsetX: number; offsetY: number } | null>(
+		null,
+	)
+	const [connectPreview, setConnectPreview] = useState<{ fromId: number; x: number; y: number } | null>(null)
+	const [error, setError] = useState<string | undefined>(undefined)
+
+	useEffect(() => {
+		try {
+			localStorage.setItem(CANVAS_POSITIONS_KEY, JSON.stringify(positions))
+		} catch {
+			// localStorage dolu/kapali olabilir - konum hatirlama sadece bir kolaylik, sessizce vazgec
+		}
+	}, [positions])
+
+	// Ilk yerlesim: yeni (henuz konumu olmayan) projeler icin bos bir grid
+	// hucresi bul. Sadece "sirada bir sonraki hucre" degil, GERCEKTEN bos olani
+	// ariyoruz - kullanici kartlari elle tasidiktan sonra bile yeni eklenen bir
+	// proje eski bir kartin tam ustune dusmesin diye.
+	useEffect(() => {
+		setPositions((prev) => {
+			const next = { ...prev }
+			const isFree = (x: number, y: number) =>
+				!Object.values(next).some((pos) => Math.abs(pos.x - x) < NODE_WIDTH && Math.abs(pos.y - y) < 140)
+
+			for (const p of projects) {
+				if (next[p.id]) continue
+				let placed = false
+				for (let row = 0; row < 100 && !placed; row++) {
+					for (let col = 0; col < 4; col++) {
+						const x = 40 + col * (NODE_WIDTH + 40)
+						const y = 40 + row * 180
+						if (isFree(x, y)) {
+							next[p.id] = { x, y }
+							placed = true
+							break
+						}
+					}
+				}
+			}
+			return next
+		})
+	}, [projects])
+
+	const getContainerPoint = (e: { clientX: number; clientY: number }) => {
+		const rect = containerRef.current?.getBoundingClientRect()
+		const scrollLeft = containerRef.current?.scrollLeft ?? 0
+		const scrollTop = containerRef.current?.scrollTop ?? 0
+		return {
+			x: e.clientX - (rect?.left ?? 0) + scrollLeft,
+			y: e.clientY - (rect?.top ?? 0) + scrollTop,
+		}
+	}
+
+	const handleStartMove = (e: React.MouseEvent, projectId: number) => {
+		e.preventDefault()
+		const pos = positions[projectId] ?? { x: 0, y: 0 }
+		const point = getContainerPoint(e)
+		dragState.current = { mode: "move", projectId, offsetX: point.x - pos.x, offsetY: point.y - pos.y }
+	}
+
+	const handleStartConnect = (e: React.MouseEvent, projectId: number) => {
+		e.preventDefault()
+		dragState.current = { mode: "connect", projectId, offsetX: 0, offsetY: 0 }
+		const point = getContainerPoint(e)
+		setConnectPreview({ fromId: projectId, x: point.x, y: point.y })
+	}
+
+	const handleDisconnect = (projectId: number) => {
+		setError(undefined)
+		api
+			.updateProjectBasedOn(projectId, null, token)
+			.then(onRefresh)
+			.catch((err) => setError(err instanceof Error ? err.message : "Bağlantı kaldırılamadı."))
+	}
+
+	useEffect(() => {
+		const handleMouseMove = (e: MouseEvent) => {
+			if (!dragState.current) return
+			const point = getContainerPoint(e)
+			if (dragState.current.mode === "move") {
+				const { projectId, offsetX, offsetY } = dragState.current
+				setPositions((prev) => ({ ...prev, [projectId]: { x: point.x - offsetX, y: point.y - offsetY } }))
+			} else {
+				setConnectPreview({ fromId: dragState.current.projectId, x: point.x, y: point.y })
+			}
+		}
+
+		const handleMouseUp = (e: MouseEvent) => {
+			if (dragState.current?.mode === "connect") {
+				const fromId = dragState.current.projectId
+				const el = document.elementFromPoint(e.clientX, e.clientY)
+				const targetEl = el?.closest("[data-project-node-id]") as HTMLElement | null
+				const targetId = targetEl ? Number(targetEl.dataset.projectNodeId) : null
+				if (targetId && targetId !== fromId) {
+					setError(undefined)
+					api
+						.updateProjectBasedOn(fromId, targetId, token)
+						.then(onRefresh)
+						.catch((err) => setError(err instanceof Error ? err.message : "Bağlanamadı."))
+				}
+			}
+			dragState.current = null
+			setConnectPreview(null)
+		}
+
+		window.addEventListener("mousemove", handleMouseMove)
+		window.addEventListener("mouseup", handleMouseUp)
+		return () => {
+			window.removeEventListener("mousemove", handleMouseMove)
+			window.removeEventListener("mouseup", handleMouseUp)
+		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [token, onRefresh])
+
+	return (
+		<div>
+			{error && <p className="text-sm text-red-600 mb-2">{error}</p>}
+			<div
+				className="relative h-[600px] w-full overflow-auto rounded-xl border border-slate-200 bg-slate-50"
+				ref={containerRef}>
+				<svg className="absolute inset-0 pointer-events-none" style={{ width: "100%", height: "100%" }}>
+					<defs>
+						<marker id="canvas-arrow" markerHeight="8" markerWidth="8" orient="auto" refX="7" refY="4">
+							<path d="M0,0 L8,4 L0,8 z" fill="#6366f1" />
+						</marker>
+					</defs>
+					{projects.map((p) => {
+						if (!p.based_on_project_id) return null
+						const from = positions[p.id]
+						const to = positions[p.based_on_project_id]
+						if (!from || !to) return null
+						return (
+							<line
+								key={p.id}
+								markerEnd="url(#canvas-arrow)"
+								stroke="#6366f1"
+								strokeWidth={2}
+								x1={from.x + NODE_WIDTH}
+								x2={to.x}
+								y1={from.y + CONNECTOR_DOT_Y}
+								y2={to.y + CONNECTOR_DOT_Y}
+							/>
+						)
+					})}
+					{connectPreview &&
+						(() => {
+							const from = positions[connectPreview.fromId]
+							if (!from) return null
+							return (
+								<line
+									stroke="#6366f1"
+									strokeDasharray="4 4"
+									strokeWidth={2}
+									x1={from.x + NODE_WIDTH}
+									x2={connectPreview.x}
+									y1={from.y + CONNECTOR_DOT_Y}
+									y2={connectPreview.y}
+								/>
+							)
+						})()}
+				</svg>
+
+				{projects.map((p) => (
+					<ProjectNode
+						key={p.id}
+						onAddMember={() => onAddMember(p)}
+						onDelete={() => onDelete(p)}
+						onDisconnect={() => handleDisconnect(p.id)}
+						onFileAccess={() => onFileAccess(p)}
+						onStartConnect={handleStartConnect}
+						onStartMove={handleStartMove}
+						onViewChunks={() => onViewChunks(p)}
+						position={positions[p.id] ?? { x: 20, y: 20 }}
+						project={p}
+						token={token}
+					/>
+				))}
+			</div>
+			<p className="text-xs text-slate-400 mt-2">
+				Bir kartın sağ kenarındaki mavi noktadan basılı tutup başka bir karta sürükleyerek referans ilişkisi
+				kurun. Kartın üst kısmından tutup taşıyabilirsiniz.
+			</p>
+		</div>
+	)
+}
+
 function DeleteProjectModal({
 	project,
 	onClose,
@@ -952,7 +1488,9 @@ export function ManagerDashboard() {
 	const [addMemberProject, setAddMemberProject] = useState<Project | null>(null)
 	const [deletingProject, setDeletingProject] = useState<Project | null>(null)
 	const [fileAccessProject, setFileAccessProject] = useState<Project | null>(null)
+	const [chunksProject, setChunksProject] = useState<Project | null>(null)
 	const [activeTab, setActiveTab] = useState<Tab>("projects")
+	const [projectView, setProjectView] = useState<"list" | "canvas">("list")
 
 	const loadData = async () => {
 		if (!user) {
@@ -971,6 +1509,18 @@ export function ManagerDashboard() {
 		loadData().finally(() => setIsLoading(false))
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [user])
+
+	const handleDisconnectProject = async (p: Project) => {
+		if (!user) return
+		await api.updateProjectBasedOn(p.id, null, user.token)
+		loadData()
+	}
+
+	const handleConnectProject = async (p: Project, basedOnProjectId: number) => {
+		if (!user) return
+		await api.updateProjectBasedOn(p.id, basedOnProjectId, user.token)
+		loadData()
+	}
 
 	const handleReject = async (r: PendingPermissionRequest) => {
 		if (!user) {
@@ -1028,7 +1578,7 @@ export function ManagerDashboard() {
 				</div>
 			</header>
 
-			<main className="mx-auto max-w-3xl px-6 py-8">
+			<main className="mx-auto max-w-6xl px-6 py-8">
 				<div className="mb-6 flex gap-1 border-b border-slate-200">
 					{TABS.map((t) => (
 						<button
@@ -1048,12 +1598,31 @@ export function ManagerDashboard() {
 				{activeTab === "users" && <UsersPage token={user.token} />}
 				{activeTab === "roles" && <RolesPage token={user.token} />}
 				{activeTab === "audit" && <AuditPage token={user.token} />}
-				{activeTab === "documents" && <DocumentsPage token={user.token} />}
 
 				{activeTab === "projects" && (
 					<>
 						<div className="flex items-center justify-between mb-4">
-							<h2 className="text-sm font-semibold text-slate-700">Projeler</h2>
+							<div className="flex items-center gap-3">
+								<h2 className="text-sm font-semibold text-slate-700">Projeler</h2>
+								<div className="flex rounded-lg bg-slate-100 p-0.5 text-xs">
+									<button
+										className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+											projectView === "list" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
+										}`}
+										onClick={() => setProjectView("list")}
+										type="button">
+										Liste
+									</button>
+									<button
+										className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+											projectView === "canvas" ? "bg-white text-slate-900 shadow-sm" : "text-slate-500"
+										}`}
+										onClick={() => setProjectView("canvas")}
+										type="button">
+										Canvas
+									</button>
+								</div>
+							</div>
 							<button
 								className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700"
 								onClick={() => setShowNewProject(true)}
@@ -1071,11 +1640,21 @@ export function ManagerDashboard() {
 							<p className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-10 text-center text-sm text-slate-400">
 								Henüz proje yok. "Yeni Proje Oluştur" ile başlayın.
 							</p>
+						) : projectView === "canvas" ? (
+							<ProjectCanvas
+								onAddMember={setAddMemberProject}
+								onDelete={setDeletingProject}
+								onFileAccess={setFileAccessProject}
+								onRefresh={loadData}
+								onViewChunks={setChunksProject}
+								projects={projects}
+								token={user.token}
+							/>
 						) : (
 							<div className="flex flex-col gap-2">
 								{projects.map((p) => (
 									<div
-										className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-3 hover:border-indigo-300 transition-colors"
+										className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 hover:border-indigo-300 transition-colors"
 										key={p.id}>
 										<div className="flex items-center gap-3">
 											<FolderIcon className="size-5 text-indigo-500" />
@@ -1084,9 +1663,39 @@ export function ManagerDashboard() {
 												<p className="text-xs text-slate-400">
 													{p.folders.map((f) => f.folder_name).join(" · ")}
 												</p>
+												{p.based_on_project_name ? (
+													<p className="flex items-center gap-1 text-xs text-indigo-500 mt-0.5">
+														Referans: {p.based_on_project_name}
+														<button
+															className="text-slate-400 hover:text-red-600"
+															onClick={() => handleDisconnectProject(p)}
+															title="Bağlantıyı kaldır"
+															type="button">
+															<XIcon className="size-3" />
+														</button>
+													</p>
+												) : (
+													projects.length > 1 && (
+														<select
+															className="mt-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-xs text-slate-500"
+															onChange={(e) => {
+																if (e.target.value) handleConnectProject(p, Number(e.target.value))
+															}}
+															value="">
+															<option value="">+ Referans proje seç</option>
+															{projects
+																.filter((other) => other.id !== p.id)
+																.map((other) => (
+																	<option key={other.id} value={other.id}>
+																		{other.name}
+																	</option>
+																))}
+														</select>
+													)
+												)}
 											</div>
 										</div>
-										<div className="flex items-center gap-2">
+										<div className="flex flex-wrap items-center gap-2">
 											<button
 												className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 border border-slate-200"
 												onClick={() => setAddMemberProject(p)}
@@ -1101,6 +1710,11 @@ export function ManagerDashboard() {
 												<KeyRoundIcon className="size-3.5" />
 												Erişimler
 											</button>
+											<AnalyzeControl
+												onViewChunks={() => setChunksProject(p)}
+												project={p}
+												token={user.token}
+											/>
 											<button
 												className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-50"
 												onClick={() => openProjectInVSCode(p.id, user.token)}
@@ -1125,6 +1739,7 @@ export function ManagerDashboard() {
 
 			{showNewProject && (
 				<NewProjectModal
+					existingProjects={projects}
 					onClose={() => setShowNewProject(false)}
 					onCreated={(p) => {
 						setProjects((prev) => [p, ...prev])
@@ -1146,6 +1761,10 @@ export function ManagerDashboard() {
 
 			{fileAccessProject && (
 				<FileAccessModal onClose={() => setFileAccessProject(null)} project={fileAccessProject} />
+			)}
+
+			{chunksProject && user && (
+				<ChunksModal onClose={() => setChunksProject(null)} project={chunksProject} token={user.token} />
 			)}
 
 			{deletingProject && (
