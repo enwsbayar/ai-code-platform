@@ -1,6 +1,7 @@
 import os
 import json
 import ipaddress
+import shutil
 import requests
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -890,17 +891,22 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
 
 @app.delete("/projects/{project_id}")
 def delete_project(project_id: int, user: dict = Depends(require_manager)):
-    # Yalnizca DB kaydini (ve project_folders/role_file_patterns/permission_requests/
-    # project_members - projects'e ON DELETE CASCADE ile bagli, database/init.sql)
-    # siler. workspace/ altindaki fiziksel klasore DOKUNMAZ - gercek dosyalari
-    # geri donusu olmayan bicimde silmek, hic silmemekten daha kotu bir hata
-    # sinifi (project_organizer.py'deki ayni ilke).
+    # Tam silme: DB kaydi (+ project_folders/role_file_patterns/permission_requests/
+    # project_members - projects'e ON DELETE CASCADE ile bagli, database/init.sql),
+    # Qdrant'taki chunk'lar (index_root'a bagli, projects'e degil - DB silme
+    # bunlari kendiliginden temizlemiyordu, ayni isimle yeniden acilan bir proje
+    # eski projenin oksuz chunk'larini miras aliyordu, canli testte yakalandi)
+    # ve workspace/ altindaki fiziksel klasor. Kullanicinin acik istegiyle bilerek
+    # geri alinamaz (ONCEKI davranis - sadece DB kaydini silmek - bircok "ayni
+    # isimle temiz proje" testinde eski dosyalarin/chunk'larin sessizce geri
+    # gelmesine yol acmisti).
     conn = get_connection()
     cursor = conn.cursor()
 
     try:
-        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
-        if not cursor.fetchone():
+        cursor.execute("SELECT id, workspace_path FROM projects WHERE id = %s", (project_id,))
+        project = cursor.fetchone()
+        if not project:
             raise HTTPException(status_code=404, detail="Proje bulunamadı.")
 
         # ai_audit_log.project_id CASCADE degil (audit gecmisi kalici olmali) -
@@ -910,7 +916,34 @@ def delete_project(project_id: int, user: dict = Depends(require_manager)):
         cursor.execute("DELETE FROM projects WHERE id = %s", (project_id,))
         conn.commit()
 
-        return {"message": "Proje silindi. Workspace'teki fiziksel klasör silinmedi."}
+        warnings = []
+
+        if project["workspace_path"]:
+            # RAG (bare-host api_server.py) ayakta olmayabilir - bu adim best-effort,
+            # basarisiz olsa bile proje/klasor silme islemini durdurmaz.
+            try:
+                resp = requests.delete(
+                    f"{REINDEX_API_HOST}/index",
+                    params={"workspace_path": project["workspace_path"]},
+                    timeout=10,
+                )
+                if resp.status_code >= 400:
+                    warnings.append(f"RAG chunk'lari silinemedi: {resp.text}")
+            except requests.RequestException as exc:
+                warnings.append(f"RAG chunk'lari silinemedi (api_server'a ulasilamadi): {exc}")
+
+            local_path = _container_path_from_workspace(project["workspace_path"])
+            try:
+                shutil.rmtree(local_path, ignore_errors=False)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                warnings.append(f"Workspace klasörü silinemedi: {exc}")
+
+        message = "Proje, RAG chunk'ları ve workspace klasörü tamamen silindi."
+        if warnings:
+            message = "Proje DB'den silindi, ama bazı temizlik adımları başarısız oldu: " + " | ".join(warnings)
+        return {"message": message}
 
     finally:
         cursor.close()

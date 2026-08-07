@@ -6,6 +6,7 @@ GET /projects/{id}/launch bunu HTTP'ye baglar.
 
 import os
 import shutil
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -139,6 +140,45 @@ def _write_post_commit_hook(workspace_path: Path) -> None:
     hook_path.chmod(hook_path.stat().st_mode | 0o111)
 
 
+def _ensure_project_git_repo(workspace_path: Path) -> None:
+    """workspace_path'i kendi, ayri bir git repo'su yapar (eger degilse).
+
+    workspace/ bu platformun (ai-code-platform) kendi git deposunun icinde -
+    .gitignore'a eklenmis olsa da (dosyalari takip edilmiyor) klasorun kendisi
+    fiziksel olarak o reponun altinda. Proje kendi .git'i olmadan, icinde
+    calisan `git log`/`git show` (run_commands'tan - hicbir RBAC kontrolunden
+    gecmiyor) yukari tirmanip PLATFORMUN TUM COMMIT GECMISINI donduruyordu -
+    canli testte yakalandi: bir Cline session'i `git show <eski-commit>` ile
+    platformun kendi (proje disi) eski bir kodunu "mevcut konvansiyon" sanip
+    ona gore kod uretti. Bos bir .git burada durup git'in yukari aramasini
+    burada kesiyor.
+
+    .gitignore'da .clinerules/hooks/ da haric tutulur - orada 90-gunluk
+    .auth_token (backend'in mint ettigi JWT) duruyor, bu yeni repo'ya
+    yanlislikla commit'lenmemeli.
+    """
+    git_dir = workspace_path / ".git"
+    if git_dir.is_dir():
+        return
+
+    subprocess.run(
+        ["git", "init", "--quiet"],
+        cwd=str(workspace_path),
+        check=False,
+        capture_output=True,
+    )
+    if not git_dir.is_dir():
+        return  # git yuklu degil/basarisiz oldu - sessizce vazgec, provizyonun geri kalani devam etsin
+
+    gitignore_path = workspace_path / ".gitignore"
+    if not gitignore_path.exists():
+        gitignore_path.write_text(
+            "# Cline hook kimlik bilgileri (.auth_token) bu repo'ya asla girmemeli\n"
+            ".clinerules/hooks/\n",
+            encoding="utf-8",
+        )
+
+
 def provision_workspace(project_id: int, user_id: int) -> Path:
     conn = get_connection()
     cursor = conn.cursor()
@@ -172,6 +212,8 @@ def provision_workspace(project_id: int, user_id: int) -> Path:
         conn.close()
 
     workspace_path = _local_workspace_path(project["workspace_path"])
+    _ensure_project_git_repo(workspace_path)
+
     hooks_dir = workspace_path / ".clinerules" / "hooks"
     hooks_dir.mkdir(parents=True, exist_ok=True)
 
