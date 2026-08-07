@@ -82,6 +82,31 @@ export interface PlanImportResult {
 	items: ClassificationItem[]
 }
 
+export interface ReindexStatus {
+	status: "not_started" | "running" | "done" | "error"
+	current: number
+	total: number
+	current_file: string | null
+	error?: string | null
+	result?: {
+		files_seen: number
+		files_indexed: number
+		files_unchanged: number
+		chunks_written: number
+		files_pruned: number
+	} | null
+}
+
+export interface ProjectChunk {
+	collection: string
+	file_path: string | null
+	chunk_type: string | null
+	name: string | null
+	source_type: string | null
+	language: string | null
+	snippet: string
+}
+
 export interface Project {
 	id: number
 	name: string
@@ -89,6 +114,8 @@ export interface Project {
 	created_at: string
 	folders: ProjectFolder[]
 	organize_result?: OrganizeResult
+	based_on_project_id: number | null
+	based_on_project_name: string | null
 }
 
 export interface PendingPermissionRequest {
@@ -132,15 +159,6 @@ export interface FilePattern {
 	folder_path: string
 	can_read: boolean
 	can_write: boolean
-}
-
-export interface RagCollectionStatus {
-	source_type: string
-	chunk_count: number
-}
-
-export interface RagStatus {
-	collections: RagCollectionStatus[]
 }
 
 export interface MyPermissionRequest {
@@ -232,6 +250,7 @@ export const api = {
 		token: string,
 		sourcePath?: string,
 		classificationDecisions?: ClassificationDecision[],
+		basedOnProjectId?: number,
 	) =>
 		request<Project>(
 			"/projects",
@@ -241,6 +260,7 @@ export const api = {
 					name,
 					source_path: sourcePath ?? null,
 					classification_decisions: classificationDecisions ?? null,
+					based_on_project_id: basedOnProjectId ?? null,
 				}),
 			},
 			token,
@@ -248,6 +268,22 @@ export const api = {
 
 	deleteProject: (projectId: number, token: string) =>
 		request<{ message: string }>(`/projects/${projectId}`, { method: "DELETE" }, token),
+
+	updateProjectBasedOn: (projectId: number, basedOnProjectId: number | null, token: string) =>
+		request<{ id: number; based_on_project_id: number | null }>(
+			`/projects/${projectId}`,
+			{ method: "PATCH", body: JSON.stringify({ based_on_project_id: basedOnProjectId }) },
+			token,
+		),
+
+	reindexProject: (projectId: number, token: string) =>
+		request<{ message: string }>(`/projects/${projectId}/reindex`, { method: "POST" }, token),
+
+	reindexStatus: (projectId: number, token: string) =>
+		request<ReindexStatus>(`/projects/${projectId}/reindex-status`, {}, token),
+
+	projectChunks: (projectId: number, token: string) =>
+		request<{ chunks: ProjectChunk[]; count: number }>(`/projects/${projectId}/chunks`, {}, token),
 
 	listFilePatterns: (projectId: number, token: string) =>
 		request<FilePattern[]>(`/projects/${projectId}/file-patterns`, {}, token),
@@ -320,6 +356,4 @@ export const api = {
 		const query = params.toString()
 		return request<AuditLogEntry[]>(`/audit${query ? `?${query}` : ""}`, {}, token)
 	},
-
-	ragStatus: (token: string) => request<RagStatus>("/rag/status", {}, token),
 }

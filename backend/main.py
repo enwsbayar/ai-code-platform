@@ -1,15 +1,14 @@
 import os
 import json
 import ipaddress
+import shutil
+import requests
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from fastapi import FastAPI, HTTPException, Header, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional
-from qdrant_client import QdrantClient
-from qdrant_client.http import models as qmodels
-from qdrant_client.http.exceptions import UnexpectedResponse
 import psycopg2
 from database import get_connection
 from auth import verify_password, create_access_token, hash_password, decode_token
@@ -29,17 +28,9 @@ HOST_WORKSPACE_ROOT = os.getenv("HOST_WORKSPACE_ROOT", WORKSPACE_ROOT)
 SSH_HOST = os.getenv("SSH_HOST")
 DURATION_DAYS = {"1_day": 1, "1_week": 7, "1_month": 30}
 
-# GET /rag/status icin - Faz 1 Stage C'nin "backend Qdrant'a hic dokunmuyor" ayrimini
-# kasitli olarak bozan ilk endpoint (bkz. faz3.md 3.3). rag-platform/config.py'deki
-# CODE_COLLECTION/DOC_COLLECTION/ALL_DOC_SOURCE_TYPES/CODEBASE_SOURCE_TYPE ile
-# senkron tutulmali - backend bare-host rag-platform sürecini import etmiyor
-# (ayrı deployment yüzeyleri), bu yüzden burada bilerek kopyalandı.
-QDRANT_HOST = os.getenv("QDRANT_HOST", "localhost")
-QDRANT_PORT = int(os.getenv("QDRANT_PORT", "6333"))
-CODE_COLLECTION = "code_chunks"
-DOC_COLLECTION = "doc_chunks"
-CODEBASE_SOURCE_TYPE = "codebase"
-DOC_SOURCE_TYPES = ("coding_standard", "adr", "security_rule", "api_standard", "naming_rule", "project_document")
+# rag-platform/api_server.py (bare-host, ayrı süreç) - "Analizle" tetikleme,
+# ilerleme sorgusu ve chunk listesi için. Aynı host.docker.internal deseni.
+REINDEX_API_HOST = os.getenv("REINDEX_API_HOST", "http://host.docker.internal:8100")
 
 
 def _host_join(root: str, name: str) -> str:
@@ -152,6 +143,21 @@ class CreateProjectRequest(BaseModel):
     # gosterilmeli, buraya onaylanan/duzenlenen alt kume gonderilir - hicbir
     # dosya yonetici onayi olmadan tasinmaz (bkz. llm_organizer.py).
     classification_decisions: Optional[list[ClassificationDecision]] = None
+    # Bu proje, baska (onceden ice aktarilip RAG'e indexlenmis) bir projeyi
+    # REFERANS alarak mi olusturuluyor? Salt mantiksal bir bag - fiziksel olarak
+    # iki proje workspace/ altinda ayri kardes klasorlerdir, Proje 1'e hicbir
+    # yazma erisimi verilmez (zaten role_file_patterns yalnizca KENDI project_id'sine
+    # gore tanimli - farkli bir projenin mutlak yoluna yazma denemesi hicbir
+    # deseni eslesmedigi icin varsayilan-red ile zaten reddedilir). Cline, bu
+    # projede calisirken RAG aramasi hem bu projeyi hem referans projeyi tarar
+    # (bkz. identity.py get_identity - index_roots).
+    based_on_project_id: Optional[int] = None
+
+class UpdateProjectRequest(BaseModel):
+    # null gonderilirse referans kaldirilir (SetField ayrimi yapmiyoruz - bu
+    # alan zaten baska hicbir sey icin kullanilmiyor, "gonderilmedi" ile
+    # "bilerek null" arasinda fark yok).
+    based_on_project_id: Optional[int] = None
 
 class CreatePermissionRequest(BaseModel):
     project_id: int
@@ -673,11 +679,13 @@ def list_projects(user: dict = Depends(get_current_user)):
 
         base_query = """
             SELECT p.id, p.name, p.created_by, p.created_at, p.workspace_path,
+                   p.based_on_project_id, MAX(bp.name) AS based_on_project_name,
                    COALESCE(json_agg(
                        json_build_object('id', f.id, 'folder_name', f.folder_name, 'folder_path', f.folder_path)
                    ) FILTER (WHERE f.id IS NOT NULL), '[]') AS folders
             FROM projects p
             LEFT JOIN project_folders f ON f.project_id = p.id
+            LEFT JOIN projects bp ON bp.id = p.based_on_project_id
         """
 
         if is_manager:
@@ -812,10 +820,19 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
         container_path = Path(WORKSPACE_ROOT, path_segment).resolve()
         workspace_path = _host_join(HOST_WORKSPACE_ROOT, path_segment)
 
+        if request.based_on_project_id is not None:
+            cursor.execute("SELECT id FROM projects WHERE id = %s", (request.based_on_project_id,))
+            if not cursor.fetchone():
+                raise HTTPException(status_code=400, detail="Referans verilen proje bulunamadı.")
+
         try:
             cursor.execute(
-                "INSERT INTO projects (name, created_by, workspace_path) VALUES (%s, %s, %s) RETURNING id, name, created_by, created_at, workspace_path",
-                (request.name, int(user["sub"]), workspace_path)
+                """
+                INSERT INTO projects (name, created_by, workspace_path, based_on_project_id)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id, name, created_by, created_at, workspace_path, based_on_project_id
+                """,
+                (request.name, int(user["sub"]), workspace_path, request.based_on_project_id)
             )
         except psycopg2.errors.UniqueViolation:
             conn.rollback()
@@ -874,17 +891,22 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
 
 @app.delete("/projects/{project_id}")
 def delete_project(project_id: int, user: dict = Depends(require_manager)):
-    # Yalnizca DB kaydini (ve project_folders/role_file_patterns/permission_requests/
-    # project_members - projects'e ON DELETE CASCADE ile bagli, database/init.sql)
-    # siler. workspace/ altindaki fiziksel klasore DOKUNMAZ - gercek dosyalari
-    # geri donusu olmayan bicimde silmek, hic silmemekten daha kotu bir hata
-    # sinifi (project_organizer.py'deki ayni ilke).
+    # Tam silme: DB kaydi (+ project_folders/role_file_patterns/permission_requests/
+    # project_members - projects'e ON DELETE CASCADE ile bagli, database/init.sql),
+    # Qdrant'taki chunk'lar (index_root'a bagli, projects'e degil - DB silme
+    # bunlari kendiliginden temizlemiyordu, ayni isimle yeniden acilan bir proje
+    # eski projenin oksuz chunk'larini miras aliyordu, canli testte yakalandi)
+    # ve workspace/ altindaki fiziksel klasor. Kullanicinin acik istegiyle bilerek
+    # geri alinamaz (ONCEKI davranis - sadece DB kaydini silmek - bircok "ayni
+    # isimle temiz proje" testinde eski dosyalarin/chunk'larin sessizce geri
+    # gelmesine yol acmisti).
     conn = get_connection()
     cursor = conn.cursor()
 
     try:
-        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
-        if not cursor.fetchone():
+        cursor.execute("SELECT id, workspace_path FROM projects WHERE id = %s", (project_id,))
+        project = cursor.fetchone()
+        if not project:
             raise HTTPException(status_code=404, detail="Proje bulunamadı.")
 
         # ai_audit_log.project_id CASCADE degil (audit gecmisi kalici olmali) -
@@ -894,8 +916,84 @@ def delete_project(project_id: int, user: dict = Depends(require_manager)):
         cursor.execute("DELETE FROM projects WHERE id = %s", (project_id,))
         conn.commit()
 
-        return {"message": "Proje silindi. Workspace'teki fiziksel klasör silinmedi."}
+        warnings = []
 
+        if project["workspace_path"]:
+            # RAG (bare-host api_server.py) ayakta olmayabilir - bu adim best-effort,
+            # basarisiz olsa bile proje/klasor silme islemini durdurmaz.
+            try:
+                resp = requests.delete(
+                    f"{REINDEX_API_HOST}/index",
+                    params={"workspace_path": project["workspace_path"]},
+                    timeout=10,
+                )
+                if resp.status_code >= 400:
+                    warnings.append(f"RAG chunk'lari silinemedi: {resp.text}")
+            except requests.RequestException as exc:
+                warnings.append(f"RAG chunk'lari silinemedi (api_server'a ulasilamadi): {exc}")
+
+            local_path = _container_path_from_workspace(project["workspace_path"])
+            try:
+                shutil.rmtree(local_path, ignore_errors=False)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                warnings.append(f"Workspace klasörü silinemedi: {exc}")
+
+        message = "Proje, RAG chunk'ları ve workspace klasörü tamamen silindi."
+        if warnings:
+            message = "Proje DB'den silindi, ama bazı temizlik adımları başarısız oldu: " + " | ".join(warnings)
+        return {"message": message}
+
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.patch("/projects/{project_id}")
+def update_project(project_id: int, request: UpdateProjectRequest, user: dict = Depends(require_manager)):
+    # Canvas'ta iki proje kutusu arasinda kablo cekince cagrilir - projeler
+    # olusturulduktan SONRA da referans iliskisi kurulabilsin/degistirilebilsin/
+    # kaldirilabilsin diye (POST /projects yalnizca OLUSTURMA anindaki referansi
+    # kabul ediyordu).
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        target_id = request.based_on_project_id
+        if target_id is not None:
+            if target_id == project_id:
+                raise HTTPException(status_code=400, detail="Bir proje kendisini referans alamaz.")
+
+            cursor.execute("SELECT id FROM projects WHERE id = %s", (target_id,))
+            if not cursor.fetchone():
+                raise HTTPException(status_code=400, detail="Referans verilen proje bulunamadı.")
+
+            # Dongu koruması: hedeften baslayip zincir boyunca yukari cikip
+            # project_id'ye ulasiliyor mu diye bak (en fazla 50 adim - gercek
+            # bir dongu olmadikca bu kadar derin bir zincir olusmaz).
+            current = target_id
+            for _ in range(50):
+                cursor.execute("SELECT based_on_project_id FROM projects WHERE id = %s", (current,))
+                row = cursor.fetchone()
+                if not row or row["based_on_project_id"] is None:
+                    break
+                current = row["based_on_project_id"]
+                if current == project_id:
+                    raise HTTPException(
+                        status_code=400,
+                        detail="Bu bağlantı bir döngü oluşturur (A → B → ... → A).",
+                    )
+
+        cursor.execute(
+            "UPDATE projects SET based_on_project_id = %s WHERE id = %s RETURNING id, based_on_project_id",
+            (target_id, project_id),
+        )
+        updated = cursor.fetchone()
+        conn.commit()
+        return updated
     finally:
         cursor.close()
         conn.close()
@@ -922,6 +1020,84 @@ def apply_project_path_fixes(project_id: int, request: ApplyPathFixesRequest, us
 
     results = apply_path_fixes(container_path, [f.model_dump() for f in request.fixes])
     return {"results": results}
+
+def _get_project_for_reindex(cursor, project_id: int) -> dict:
+    cursor.execute("SELECT id, name, workspace_path FROM projects WHERE id = %s", (project_id,))
+    project = cursor.fetchone()
+    if not project:
+        raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+    if not project["workspace_path"]:
+        raise HTTPException(status_code=409, detail="Bu proje için workspace_path ayarlanmamış.")
+    return project
+
+@app.post("/projects/{project_id}/reindex")
+def reindex_project(project_id: int, user: dict = Depends(require_manager)):
+    # Asil indeksleme bare-host rag-platform surecinde (api_server.py) calisir -
+    # backend sadece tetikleyip aninda doner, ilerleme ayri bir uctan poll edilir
+    # (bkz. GET /projects/{id}/reindex-status). Ayni host.docker.internal deseni
+    # rag-platform/config.py'deki QDRANT_HOST/OLLAMA_LLM_HOST'ta da kullaniliyor.
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        project = _get_project_for_reindex(cursor, project_id)
+    finally:
+        cursor.close()
+        conn.close()
+
+    try:
+        resp = requests.post(
+            f"{REINDEX_API_HOST}/index",
+            json={"project_name": project["name"], "workspace_path": project["workspace_path"]},
+            timeout=10,
+        )
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"rag-platform'a ulaşılamadı: {exc}")
+
+    if resp.status_code == 409:
+        raise HTTPException(status_code=409, detail="Bu proje için indeksleme zaten çalışıyor.")
+    if not resp.ok:
+        raise HTTPException(status_code=502, detail=f"İndeksleme başlatılamadı: {resp.text}")
+    return resp.json()
+
+@app.get("/projects/{project_id}/reindex-status")
+def get_reindex_status(project_id: int, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        project = _get_project_for_reindex(cursor, project_id)
+    finally:
+        cursor.close()
+        conn.close()
+
+    try:
+        resp = requests.get(f"{REINDEX_API_HOST}/index/{project['name']}/progress", timeout=10)
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"rag-platform'a ulaşılamadı: {exc}")
+    if not resp.ok:
+        raise HTTPException(status_code=502, detail=f"İlerleme alınamadı: {resp.text}")
+    return resp.json()
+
+@app.get("/projects/{project_id}/chunks")
+def get_project_chunks(project_id: int, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        project = _get_project_for_reindex(cursor, project_id)
+    finally:
+        cursor.close()
+        conn.close()
+
+    try:
+        resp = requests.get(
+            f"{REINDEX_API_HOST}/index/{project['name']}/chunks",
+            params={"workspace_path": project["workspace_path"]},
+            timeout=15,
+        )
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"rag-platform'a ulaşılamadı: {exc}")
+    if not resp.ok:
+        raise HTTPException(status_code=502, detail=f"Chunk'lar alınamadı: {resp.text}")
+    return resp.json()
 
 @app.get("/permission-requests/mine")
 def list_my_permission_requests(user: dict = Depends(get_current_user)):
@@ -1295,41 +1471,6 @@ def get_audit_log(
         cursor.close()
         conn.close()
 
-@app.get("/rag/status")
-def get_rag_status(_: dict = Depends(require_manager)):
-    try:
-        client = QdrantClient(host=QDRANT_HOST, port=QDRANT_PORT)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Qdrant'a bağlanılamadı: {exc}")
-
-    def count(collection: str, source_type: str) -> int:
-        try:
-            result = client.count(
-                collection_name=collection,
-                count_filter=qmodels.Filter(
-                    must=[qmodels.FieldCondition(key="source_type", match=qmodels.MatchValue(value=source_type))]
-                ),
-                exact=True,
-            )
-            return result.count
-        except UnexpectedResponse:
-            # Koleksiyon henuz olusturulmamis olabilir (ilk indeksleme yapilmadan once) -
-            # bu beklenen/zararsiz bir durum, sessizce 0 donuyoruz.
-            return 0
-        except Exception as exc:
-            # Baglanti hatasi gibi gercek sorunlari sessizce yutma (canli entegrasyon
-            # testinde QDRANT_HOST yanlis oldugunda tam da bu oldu ve fark edilmesi
-            # gecikti) - loglayip yine de 0 don, tek bir source_type'in hatasi
-            # butun /rag/status cevabini dusurmesin.
-            print(f"[rag/status] {collection}/{source_type} count basarisiz: {exc}")
-            return 0
-
-    collections = [{"source_type": CODEBASE_SOURCE_TYPE, "chunk_count": count(CODE_COLLECTION, CODEBASE_SOURCE_TYPE)}]
-    for source_type in DOC_SOURCE_TYPES:
-        collections.append({"source_type": source_type, "chunk_count": count(DOC_COLLECTION, source_type)})
-
-    return {"collections": collections}
-
 # Not: bu uçların gerçek çağrıcısı artık Faz 2'nin hook script'leri (bkz.
 # hook-scripts/PreToolUse.*, backend/provisioning.py) - mevcut JWT (get_current_user)
 # ile korunuyor, provisioning.py'nin mint ettiği 90 günlük uzun ömürlü token'la çağrılıyor.
@@ -1442,7 +1583,13 @@ def get_workspace_acl(project_name: str, user: dict = Depends(get_current_user))
             raise HTTPException(status_code=409, detail="Panel oturumu kapalı.")
 
         cursor.execute(
-            "SELECT id, workspace_path FROM projects WHERE name = %s", (project_name,)
+            """
+            SELECT p.id, p.workspace_path, bp.name AS based_on_project_name
+            FROM projects p
+            LEFT JOIN projects bp ON bp.id = p.based_on_project_id
+            WHERE p.name = %s
+            """,
+            (project_name,)
         )
         project = cursor.fetchone()
         if not project:
@@ -1479,6 +1626,7 @@ def get_workspace_acl(project_name: str, user: dict = Depends(get_current_user))
             "wildcard_write": wildcard_write,
             "folders": folders,
             "write_overrides": overrides,
+            "based_on_project_name": project["based_on_project_name"],
         }
     finally:
         cursor.close()

@@ -1,11 +1,15 @@
 """Ollama uzerinden embedding: kaynak turune gore model secimi.
 
-Kod chunk'lari -> CODE_EMBED_MODEL (varsayilan: all-minilm, kucuk/hizli)
-Dokuman/metin chunk'lari -> DOC_EMBED_MODEL (varsayilan: nomic-embed-text,
-uzun context, genel amacli)
+Kod chunk'lari -> CODE_EMBED_MODEL (varsayilan: bge-m3)
+Dokuman/metin chunk'lari -> DOC_EMBED_MODEL (varsayilan: bge-m3)
 
-Her ikisi de zaten kurulu/kolay indirilebilir Ollama modelleri - ekstra
-Python ML bagimliligi (torch, sentence-transformers) gerekmez.
+Ikisi de ayni cok dilli modeli kullanir (bge-m3): all-minilm/nomic-embed-text
+ile canli testte Turkce sorgularda kod chunk'lari (orn. bir referans projenin
+calculator.py'si) ilk 5'e bile girmiyordu - bge-m3 ile ayni sorguda net
+sekilde en ustte cikiyor (bkz. rag-platform/README.md).
+
+Zaten kurulu/kolay indirilebilir bir Ollama modeli - ekstra Python ML
+bagimliligi (torch, sentence-transformers) gerekmez.
 """
 
 from functools import lru_cache

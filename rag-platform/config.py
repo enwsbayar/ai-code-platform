@@ -22,11 +22,12 @@ BASE_DIR = Path(__file__).resolve().parent
 OLLAMA_EMBED_HOST = os.getenv("OLLAMA_EMBED_HOST", "http://localhost:11434")
 OLLAMA_LLM_HOST = os.getenv("OLLAMA_LLM_HOST", "http://localhost:11435")
 
-# Embedding modeli kaynak turune gore secilir (her biri kendi kategorisinde
-# en basit/kurulumu en kolay olan): kod -> all-minilm (kucuk, hizli),
-# dokuman/metin -> nomic-embed-text (uzun context, genel amacli).
-CODE_EMBED_MODEL = os.getenv("CODE_EMBED_MODEL", "all-minilm")
-DOC_EMBED_MODEL = os.getenv("DOC_EMBED_MODEL", "nomic-embed-text")
+# Kod ve dokuman icin ayni cok dilli model (bge-m3). Once kod -> all-minilm,
+# dokuman -> nomic-embed-text idi (kucuk/hizli ama agirlikli Ingilizce) -
+# canli testte Turkce sorgularla kod aramasi guvenilmezdi (bkz. embeddings/
+# ollama_embedder.py basligi), bge-m3'e gecince duzeldi.
+CODE_EMBED_MODEL = os.getenv("CODE_EMBED_MODEL", "bge-m3")
+DOC_EMBED_MODEL = os.getenv("DOC_EMBED_MODEL", "bge-m3")
 
 LLM_MODEL = os.getenv("LLM_MODEL", "qwen2.5-coder:3b")
 
@@ -34,9 +35,15 @@ LLM_MODEL = os.getenv("LLM_MODEL", "qwen2.5-coder:3b")
 QDRANT_HOST = os.getenv("QDRANT_HOST", "localhost")
 QDRANT_PORT = int(os.getenv("QDRANT_PORT", "6333"))
 
-# Embedding boyutlari farkli oldugu icin iki ayri collection kullanilir.
-CODE_COLLECTION = os.getenv("CODE_COLLECTION", "code_chunks")
-DOC_COLLECTION = os.getenv("DOC_COLLECTION", "doc_chunks")
+# Kod ve dokuman ayni embed modelini (bge-m3, cok dilli) kullansa da ayri
+# collection'larda tutulur - filtreleme/metadata (chunk_type, source_type,
+# language) ve /chunks izleme ekrani bu ayrimla calisiyor.
+# Isimlere embed modeli dahil ("_bgem3"): model degisirse (once all-minilm/
+# nomic-embed-text idi, farkli vektor boyutu) ayni isimde kalinirsa
+# ensure_collections() eskisini "zaten var" sayip dokunmaz - sessizce boyut
+# uyumsuzlugu ve Qdrant 400'u tekrar eder (canli testte bir kez yakalandi).
+CODE_COLLECTION = os.getenv("CODE_COLLECTION", "code_chunks_bgem3")
+DOC_COLLECTION = os.getenv("DOC_COLLECTION", "doc_chunks_bgem3")
 
 # --- Chunking ----------------------------------------------------------------
 TEXT_CHUNK_SIZE = int(os.getenv("TEXT_CHUNK_SIZE", "800"))
@@ -46,11 +53,11 @@ CONFIG_INLINE_MAX_CHARS = int(os.getenv("CONFIG_INLINE_MAX_CHARS", "1500"))  # b
 
 # Metin chunking yontemi: "recursive" (sabit boyut, ayirici hiyerarsisi) veya
 # "semantic" (cumleleri embedding benzerligine gore gruplar, konu sinirinda boler)
-TEXT_CHUNKING_METHOD = os.getenv("TEXT_CHUNKING_METHOD", "recursive")
+TEXT_CHUNKING_METHOD = os.getenv("TEXT_CHUNKING_METHOD", "semantic")
 SEMANTIC_CHUNK_SIMILARITY_THRESHOLD = float(os.getenv("SEMANTIC_CHUNK_SIMILARITY_THRESHOLD", "0.5"))
 
 # --- Retrieval ----------------------------------------------------------------
-TOP_K = int(os.getenv("TOP_K", "8"))
+TOP_K = int(os.getenv("TOP_K", "5"))
 
 # --- Kimlik / proje izolasyonu ---------------------------------------------
 # MCP server disi (backend/ai-code-platform), bare host sureci olarak
