@@ -78,6 +78,33 @@ def get_progress(project_name: str):
     return progress
 
 
+@app.delete("/index")
+def delete_index(workspace_path: str):
+    """workspace_path'e ait tum chunk'lari (kod+dokuman) Qdrant'tan siler.
+
+    Proje silindiginde cagrilir (bkz. backend/main.py delete_project) - chunk'lar
+    projects tablosuna degil index_root'a (bu alan) bagli oldugu icin, projeyi
+    DB'den silmek onlari kendiliginden temizlemiyordu. Ayni isimle yeni bir proje
+    acildiginda (ayni workspace_path) eski, oksuz chunk'lar hala eslesip yanlislikla
+    "zaten indexlenmis" gibi gorunuyordu - canli testte yakalandi.
+    """
+    index_root = str(Path(workspace_path).resolve())
+    root_filter = qmodels.Filter(
+        must=[qmodels.FieldCondition(key="index_root", match=qmodels.MatchValue(value=index_root))]
+    )
+
+    deleted_from = []
+    for collection in (CODE_COLLECTION, DOC_COLLECTION):
+        try:
+            get_client().delete(collection_name=collection, points_selector=qmodels.FilterSelector(filter=root_filter))
+            deleted_from.append(collection)
+        except Exception:
+            # Koleksiyon henuz olusturulmamis olabilir (hic indexleme yapilmadan once) - yoksayilir.
+            continue
+
+    return {"message": "Chunk'lar silindi.", "collections": deleted_from}
+
+
 @app.get("/index/{project_name}/chunks")
 def get_chunks(project_name: str, workspace_path: str, limit: int = 50):
     """workspace_path ile index_root filtrelenir - proje adi degil, gercek
