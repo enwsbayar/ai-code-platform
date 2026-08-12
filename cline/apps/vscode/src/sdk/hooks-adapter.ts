@@ -13,9 +13,12 @@
 
 import type {
 	AgentAfterToolContext,
+	AgentBeforeModelContext,
+	AgentBeforeModelResult,
 	AgentBeforeToolContext,
 	AgentBeforeToolResult,
 	AgentHooks,
+	AgentMessage,
 	AgentRunLifecycleContext,
 	AgentStopControl,
 } from "@cline/shared"
@@ -116,13 +119,50 @@ function buildHookStatusMessage(opts: {
 export function buildAgentHooks(stateManager: StateManager, emitHookMessage?: HookMessageEmitter, cwd?: string): AgentHooks {
 	const hooksEnabled = () => getHooksEnabledSafe(stateManager.getGlobalSettingsKey("hooksEnabled"))
 
+	// TaskStart/UserPromptSubmit run on beforeRun, whose return type (AgentStopControl)
+	// only carries {stop, reason} - it has no field for injecting arbitrary content into
+	// the conversation. The hook scripts' contextModification (TaskStart's REFERANS_PROJE
+	// reminder, and more importantly UserPromptSubmit's guaranteed RAG context from
+	// hook_query.py) was being produced correctly by PowerShell every time but silently
+	// discarded here - confirmed live: three different models/providers never once saw
+	// injected reference-project code via this path, only when a model chose on its own
+	// to call the search_codebase MCP tool (a separate code path, unaffected by this bug).
+	// beforeModel's AgentBeforeModelResult DOES support a `messages` field that the runtime
+	// merges into the actual outgoing request (agent-runtime.ts: `request = {...request,
+	// messages: result.messages}` right before the model call) - that's the correct
+	// injection point. Accumulate contextModification text here and flush it into the
+	// conversation on the next beforeModel call.
+	const pendingContext: string[] = []
+
 	return {
 		async beforeRun(ctx: AgentRunLifecycleContext): Promise<AgentStopControl | undefined> {
-			const taskStartControl = await runTaskStart(ctx, hooksEnabled, emitHookMessage, cwd)
+			const taskStartControl = await runTaskStart(ctx, hooksEnabled, emitHookMessage, cwd, pendingContext)
 			if (taskStartControl) {
 				return taskStartControl
 			}
-			return runUserPromptSubmit(ctx, hooksEnabled, emitHookMessage, cwd)
+			return runUserPromptSubmit(ctx, hooksEnabled, emitHookMessage, cwd, pendingContext)
+		},
+
+		async beforeModel(context: AgentBeforeModelContext): Promise<AgentBeforeModelResult | undefined> {
+			if (pendingContext.length === 0) {
+				return undefined
+			}
+			const combined = pendingContext.join("\n\n")
+			pendingContext.length = 0
+
+			const injected: AgentMessage = {
+				id: `hook-context-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+				role: "user",
+				content: [
+					{
+						type: "text",
+						text: `<hook_context type="task_context">\n${combined}\n</hook_context>`,
+					},
+				],
+				createdAt: Date.now(),
+			}
+
+			return { messages: [...context.request.messages, injected] }
 		},
 
 		async beforeTool(ctx: AgentBeforeToolContext): Promise<AgentBeforeToolResult | undefined> {
@@ -296,8 +336,9 @@ export function buildAgentHooks(stateManager: StateManager, emitHookMessage?: Ho
 async function runTaskStart(
 	ctx: AgentRunLifecycleContext,
 	hooksEnabled: () => boolean,
-	emitHookMessage?: HookMessageEmitter,
-	cwd?: string,
+	emitHookMessage: HookMessageEmitter | undefined,
+	cwd: string | undefined,
+	pendingContext: string[],
 ): Promise<AgentStopControl | undefined> {
 	let runningTs: number | undefined
 	try {
@@ -327,6 +368,10 @@ async function runTaskStart(
 			},
 		})
 
+		if (result.contextModification) {
+			pendingContext.push(result.contextModification)
+		}
+
 		emitHookMessage?.(
 			buildHookStatusMessage({
 				hookName: "TaskStart",
@@ -345,8 +390,9 @@ async function runTaskStart(
 async function runUserPromptSubmit(
 	ctx: AgentRunLifecycleContext,
 	hooksEnabled: () => boolean,
-	emitHookMessage?: HookMessageEmitter,
-	cwd?: string,
+	emitHookMessage: HookMessageEmitter | undefined,
+	cwd: string | undefined,
+	pendingContext: string[],
 ): Promise<AgentStopControl | undefined> {
 	let runningTs: number | undefined
 	try {
@@ -371,6 +417,10 @@ async function runUserPromptSubmit(
 				attachments: [],
 			},
 		})
+
+		if (result.contextModification) {
+			pendingContext.push(result.contextModification)
+		}
 
 		emitHookMessage?.(
 			buildHookStatusMessage({

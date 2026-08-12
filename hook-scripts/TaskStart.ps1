@@ -72,9 +72,13 @@ try {
     # arama yaptirmiyordu, sadece arasa oray da tarayabiliyordu).
     if ($acl.based_on_project_name) {
         $refNote = "REFERANS_PROJE: Bu proje '$($acl.based_on_project_name)' projesini referans aliyor " +
-                   "(onceden analiz edilmis/RAG'e indexlenmis). Kod yazmaya baslamadan once, ozellikle " +
-                   "kullanicinin istegi belirsizse, RAG arama arac(lar)ini kullanarak '$($acl.based_on_project_name)' " +
-                   "projesindeki ilgili kodu/konvansiyonlari incele ve aynı desende ilerlemeye calis. " +
+                   "(onceden analiz edilmis/RAG'e indexlenmis). Kod yazmaya baslamadan once search_codebase ile " +
+                   "'$($acl.based_on_project_name)' projesindeki ilgili kodu ara ve MUTLAKA incele - bu adimi atlama. " +
+                   "Yeni kodu yazarken genel best-practice yaklasimina degil, '$($acl.based_on_project_name)' " +
+                   "projesindeki GERCEK konvansiyonlara birebir uy: degisken/fonksiyon/sinif adlandirma dili ve " +
+                   "deseni (orn. Turkce isimler kullaniliyorsa sen de Turkce kullan), yorum/dokstring stili, " +
+                   "hata yonetimi ve genel kod yapisi dahil. Amac 'benzer isi yapan bir kod' degil, o projenin " +
+                   "yazarinin yazmis olabilecegi koda en yakin sonuc. " +
                    "'$($acl.based_on_project_name)' projesinin dosyalarina ASLA YAZMA - sadece referans olarak oku."
         $ctx = if ($ctx) { "$ctx`n`n$refNote" } else { $refNote }
     }
