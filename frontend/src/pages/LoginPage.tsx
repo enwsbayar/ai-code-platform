@@ -1,7 +1,15 @@
 import { ArrowLeftIcon, KeyRoundIcon, LoaderCircleIcon, LockIcon, UserPlusIcon } from "lucide-react"
 import { useState } from "react"
+import { ThemeToggle } from "../components/ThemeToggle"
 import { useAuth } from "../context/AuthContext"
 import { api, ApiError } from "../lib/api"
+
+const INPUT_CLASS =
+	"rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100"
+const LABEL_CLASS = "text-sm font-medium text-slate-700 dark:text-slate-300"
+const ERROR_CLASS = "text-sm text-red-600 dark:text-red-400"
+const SUBMIT_CLASS =
+	"mt-1 rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
 
 type View = "login" | "forgot" | "first-login"
 
@@ -19,12 +27,12 @@ function LoginView({ onForgot, onFirstLogin }: { onForgot: () => void; onFirstLo
 		<>
 			<form className="flex flex-col gap-4" onSubmit={handleSubmit}>
 				<div className="flex flex-col gap-1.5">
-					<label className="text-sm font-medium text-slate-700" htmlFor="username">
+					<label className={LABEL_CLASS} htmlFor="username">
 						Kullanıcı adı
 					</label>
 					<input
 						autoFocus
-						className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+						className={INPUT_CLASS}
 						disabled={isLoading}
 						id="username"
 						onChange={(e) => setUsername(e.target.value)}
@@ -35,11 +43,11 @@ function LoginView({ onForgot, onFirstLogin }: { onForgot: () => void; onFirstLo
 				</div>
 
 				<div className="flex flex-col gap-1.5">
-					<label className="text-sm font-medium text-slate-700" htmlFor="password">
+					<label className={LABEL_CLASS} htmlFor="password">
 						Şifre
 					</label>
 					<input
-						className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+						className={INPUT_CLASS}
 						disabled={isLoading}
 						id="password"
 						onChange={(e) => setPassword(e.target.value)}
@@ -49,12 +57,9 @@ function LoginView({ onForgot, onFirstLogin }: { onForgot: () => void; onFirstLo
 					/>
 				</div>
 
-				{error && <p className="text-sm text-red-600">{error}</p>}
+				{error && <p className={ERROR_CLASS}>{error}</p>}
 
-				<button
-					className="mt-1 rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
-					disabled={isLoading}
-					type="submit">
+				<button className={SUBMIT_CLASS} disabled={isLoading} type="submit">
 					{isLoading ? (
 						<span className="inline-flex items-center gap-2 justify-center w-full">
 							<LoaderCircleIcon className="size-4 animate-spin" />
@@ -67,10 +72,13 @@ function LoginView({ onForgot, onFirstLogin }: { onForgot: () => void; onFirstLo
 			</form>
 
 			<div className="mt-5 flex flex-col items-center gap-2 text-sm">
-				<button className="text-indigo-600 hover:underline" onClick={onForgot} type="button">
+				<button className="text-indigo-600 hover:underline dark:text-indigo-400" onClick={onForgot} type="button">
 					Şifremi Unuttum
 				</button>
-				<button className="text-slate-500 hover:underline" onClick={onFirstLogin} type="button">
+				<button
+					className="text-slate-500 hover:underline dark:text-slate-400"
+					onClick={onFirstLogin}
+					type="button">
 					İlk kez mi giriş yapıyorsunuz?
 				</button>
 			</div>
@@ -118,7 +126,7 @@ function ForgotPasswordView({ onBack }: { onBack: () => void }) {
 	if (success) {
 		return (
 			<div className="flex flex-col items-center gap-4 text-center">
-				<p className="text-sm text-slate-700">Şifreniz güncellendi. Şimdi giriş yapabilirsiniz.</p>
+				<p className="text-sm text-slate-700 dark:text-slate-300">Şifreniz güncellendi. Şimdi giriş yapabilirsiniz.</p>
 				<button
 					className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
 					onClick={onBack}
@@ -132,7 +140,7 @@ function ForgotPasswordView({ onBack }: { onBack: () => void }) {
 	return (
 		<>
 			<button
-				className="mb-4 inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"
+				className="mb-4 inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
 				onClick={onBack}
 				type="button">
 				<ArrowLeftIcon className="size-4" />
@@ -142,12 +150,12 @@ function ForgotPasswordView({ onBack }: { onBack: () => void }) {
 			{step === "email" ? (
 				<form className="flex flex-col gap-4" onSubmit={handleRequestCode}>
 					<div className="flex flex-col gap-1.5">
-						<label className="text-sm font-medium text-slate-700" htmlFor="forgot-email">
+						<label className={LABEL_CLASS} htmlFor="forgot-email">
 							E-posta
 						</label>
 						<input
 							autoFocus
-							className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+							className={INPUT_CLASS}
 							disabled={isSubmitting}
 							id="forgot-email"
 							onChange={(e) => setEmail(e.target.value)}
@@ -157,28 +165,26 @@ function ForgotPasswordView({ onBack }: { onBack: () => void }) {
 						/>
 					</div>
 
-					{error && <p className="text-sm text-red-600">{error}</p>}
+					{error && <p className={ERROR_CLASS}>{error}</p>}
 
-					<button
-						className="mt-1 rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
-						disabled={isSubmitting || !email.trim()}
-						type="submit">
+					<button className={SUBMIT_CLASS} disabled={isSubmitting || !email.trim()} type="submit">
 						{isSubmitting ? "Gönderiliyor..." : "Doğrulama Kodu Gönder"}
 					</button>
 				</form>
 			) : (
 				<form className="flex flex-col gap-4" onSubmit={handleSetPassword}>
-					<p className="text-sm text-slate-500">
-						<strong>{email}</strong> adresine gönderilen kodu ve yeni şifrenizi girin.
+					<p className="text-sm text-slate-500 dark:text-slate-400">
+						<strong className="text-slate-700 dark:text-slate-200">{email}</strong> adresine gönderilen kodu ve
+						yeni şifrenizi girin.
 					</p>
 
 					<div className="flex flex-col gap-1.5">
-						<label className="text-sm font-medium text-slate-700" htmlFor="forgot-code">
+						<label className={LABEL_CLASS} htmlFor="forgot-code">
 							Doğrulama kodu
 						</label>
 						<input
 							autoFocus
-							className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+							className={INPUT_CLASS}
 							disabled={isSubmitting}
 							id="forgot-code"
 							onChange={(e) => setCode(e.target.value)}
@@ -189,11 +195,11 @@ function ForgotPasswordView({ onBack }: { onBack: () => void }) {
 					</div>
 
 					<div className="flex flex-col gap-1.5">
-						<label className="text-sm font-medium text-slate-700" htmlFor="forgot-password">
+						<label className={LABEL_CLASS} htmlFor="forgot-password">
 							Yeni şifre
 						</label>
 						<input
-							className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+							className={INPUT_CLASS}
 							disabled={isSubmitting}
 							id="forgot-password"
 							onChange={(e) => setPassword(e.target.value)}
@@ -203,12 +209,9 @@ function ForgotPasswordView({ onBack }: { onBack: () => void }) {
 						/>
 					</div>
 
-					{error && <p className="text-sm text-red-600">{error}</p>}
+					{error && <p className={ERROR_CLASS}>{error}</p>}
 
-					<button
-						className="mt-1 rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
-						disabled={isSubmitting || !code.trim() || !password}
-						type="submit">
+					<button className={SUBMIT_CLASS} disabled={isSubmitting || !code.trim() || !password} type="submit">
 						{isSubmitting ? "Kaydediliyor..." : "Şifreyi Güncelle"}
 					</button>
 				</form>
@@ -257,7 +260,7 @@ function FirstLoginView({ onBack }: { onBack: () => void }) {
 	if (success) {
 		return (
 			<div className="flex flex-col items-center gap-4 text-center">
-				<p className="text-sm text-slate-700">Hesabınız hazır. Şimdi giriş yapabilirsiniz.</p>
+				<p className="text-sm text-slate-700 dark:text-slate-300">Hesabınız hazır. Şimdi giriş yapabilirsiniz.</p>
 				<button
 					className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700"
 					onClick={onBack}
@@ -271,7 +274,7 @@ function FirstLoginView({ onBack }: { onBack: () => void }) {
 	return (
 		<>
 			<button
-				className="mb-4 inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700"
+				className="mb-4 inline-flex items-center gap-1.5 text-sm text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
 				onClick={onBack}
 				type="button">
 				<ArrowLeftIcon className="size-4" />
@@ -281,12 +284,12 @@ function FirstLoginView({ onBack }: { onBack: () => void }) {
 			{step === "email" ? (
 				<form className="flex flex-col gap-4" onSubmit={handleRequestCode}>
 					<div className="flex flex-col gap-1.5">
-						<label className="text-sm font-medium text-slate-700" htmlFor="first-email">
+						<label className={LABEL_CLASS} htmlFor="first-email">
 							E-posta
 						</label>
 						<input
 							autoFocus
-							className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+							className={INPUT_CLASS}
 							disabled={isSubmitting}
 							id="first-email"
 							onChange={(e) => setEmail(e.target.value)}
@@ -296,29 +299,26 @@ function FirstLoginView({ onBack }: { onBack: () => void }) {
 						/>
 					</div>
 
-					{error && <p className="text-sm text-red-600">{error}</p>}
+					{error && <p className={ERROR_CLASS}>{error}</p>}
 
-					<button
-						className="mt-1 rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
-						disabled={isSubmitting || !email.trim()}
-						type="submit">
+					<button className={SUBMIT_CLASS} disabled={isSubmitting || !email.trim()} type="submit">
 						{isSubmitting ? "Gönderiliyor..." : "Doğrulama Kodu Gönder"}
 					</button>
 				</form>
 			) : (
 				<form className="flex flex-col gap-4" onSubmit={handleSetup}>
-					<p className="text-sm text-slate-500">
-						<strong>{email}</strong> adresine gönderilen kodu girin ve şifrenizi belirleyin. Rolünüz
-						yöneticiniz tarafından zaten atandı.
+					<p className="text-sm text-slate-500 dark:text-slate-400">
+						<strong className="text-slate-700 dark:text-slate-200">{email}</strong> adresine gönderilen kodu
+						girin ve şifrenizi belirleyin. Rolünüz yöneticiniz tarafından zaten atandı.
 					</p>
 
 					<div className="flex flex-col gap-1.5">
-						<label className="text-sm font-medium text-slate-700" htmlFor="first-code">
+						<label className={LABEL_CLASS} htmlFor="first-code">
 							Doğrulama kodu
 						</label>
 						<input
 							autoFocus
-							className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+							className={INPUT_CLASS}
 							disabled={isSubmitting}
 							id="first-code"
 							onChange={(e) => setCode(e.target.value)}
@@ -329,11 +329,11 @@ function FirstLoginView({ onBack }: { onBack: () => void }) {
 					</div>
 
 					<div className="flex flex-col gap-1.5">
-						<label className="text-sm font-medium text-slate-700" htmlFor="first-password">
+						<label className={LABEL_CLASS} htmlFor="first-password">
 							Şifre belirleyin
 						</label>
 						<input
-							className="rounded-lg border border-slate-300 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+							className={INPUT_CLASS}
 							disabled={isSubmitting}
 							id="first-password"
 							onChange={(e) => setPassword(e.target.value)}
@@ -343,10 +343,10 @@ function FirstLoginView({ onBack }: { onBack: () => void }) {
 						/>
 					</div>
 
-					{error && <p className="text-sm text-red-600">{error}</p>}
+					{error && <p className={ERROR_CLASS}>{error}</p>}
 
 					<button
-						className="mt-1 rounded-lg bg-indigo-600 py-2.5 text-sm font-medium text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
+						className={SUBMIT_CLASS}
 						disabled={isSubmitting || !code.trim() || !password}
 						type="submit">
 						{isSubmitting ? "Kaydediliyor..." : "Hesabı Oluştur"}
@@ -369,14 +369,17 @@ export function LoginPage() {
 	const Icon = meta.icon
 
 	return (
-		<div className="min-h-screen w-full flex items-center justify-center bg-slate-100 px-4">
-			<div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+		<div className="min-h-screen w-full flex items-center justify-center bg-slate-100 px-4 dark:bg-slate-900">
+			<div className="absolute right-4 top-4">
+				<ThemeToggle />
+			</div>
+			<div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-8 shadow-sm dark:border-slate-700 dark:bg-slate-800">
 				<div className="flex flex-col items-center gap-1 mb-6">
-					<div className="flex size-14 items-center justify-center rounded-full bg-indigo-50 mb-2">
-						<Icon className="size-6 text-indigo-600" strokeWidth={1.5} />
+					<div className="flex size-14 items-center justify-center rounded-full bg-indigo-50 mb-2 dark:bg-indigo-950">
+						<Icon className="size-6 text-indigo-600 dark:text-indigo-400" strokeWidth={1.5} />
 					</div>
-					<h1 className="text-lg font-semibold text-slate-900">{meta.title}</h1>
-					<p className="text-sm text-slate-500 text-center">{meta.subtitle}</p>
+					<h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">{meta.title}</h1>
+					<p className="text-sm text-slate-500 text-center dark:text-slate-400">{meta.subtitle}</p>
 				</div>
 
 				{view === "login" && (
