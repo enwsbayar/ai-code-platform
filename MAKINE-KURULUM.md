@@ -121,6 +121,37 @@ projenin konvansiyonlarını (isimlendirme, yapı) gerçekten kullanıp
 kullanmadığına bak — bu, tüm zincirin (kimlik → retrieval → hook →
 `beforeModel` enjeksiyonu) çalıştığının en güvenilir kanıtı.
 
+## Canvas "dosya sistemi" prototipi — kurulum gerekmiyor, ama dikkat
+
+Manager panelinin Canvas görünümüne eklendi: proje kartlarını bir "Dosya"nın
+içine gruplama, dosya içine dosya (sonsuz iç-içe), renklendirilebilir/
+boyutlandırılabilir yorum kutuları, dosya içindeyken Giriş/Çıkış modülleriyle
+dışarıdan referans proje ekleme.
+
+**Tamamen tarayıcı-yerel** — `localStorage` (`cline_canvas_prototype`),
+backend'e/DB'ye hiç kaydedilmiyor (bilinçli karar: önce etkileşim modeli
+otursun, sonra istenirse kalıcı hale getirilir). Bunun makine kurulumu
+açısından anlamı:
+
+- Yeni bir makinede bu özellik için **hiçbir kurulum/migration gerekmiyor** -
+  kod `git pull` ile gelir gelmez çalışır.
+- Ama **bu PC'de canvas'a kurduğun dosya/yorum/renk düzeni staj yerindeki
+  PC'ye (ya da başka bir tarayıcıya) taşınmaz** - her tarayıcı kendi
+  localStorage'ında ayrı bir durum tutar. Gerçek proje verisi (projeler,
+  referanslar) elbette DB'den geldiği için heryerde aynı; sadece canvas'taki
+  görsel gruplama/yerleşim o bilgisayara/tarayıcıya özel kalıyor.
+
+Bilinen sınırlamalar (henüz yapılmadı, ileride istenirse eklenir):
+- Gerçek `project_references` bağlantısı iki proje farklı dosyalardaysa
+  hiçbir kartta görünmüyor (Giriş/Çıkış'taki "dışarıdan referans" rozetine
+  benzer bir şey proje-proje referansları için yok).
+- Yorum kutusu silme onay istemiyor (dosya siliniyor, bilinçli fark - gerçek
+  veri değil).
+- "Tüm bağlantıları kaldır" rozeti bir projenin sadece GİDEN referanslarını
+  sayıyor.
+- Seçili birden fazla kartı birlikte sürükleyip taşıma yok, klavye
+  kısayolları yok, zoom yüzdesi göstergesi yok.
+
 ## Bu oturumda (2026-08-12) sırayla bulunan gerçek arızalar
 
 Referans için — aynı sınıf hatalar başka bir makinede de çıkabilir:
