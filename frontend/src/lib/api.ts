@@ -107,6 +107,11 @@ export interface ProjectChunk {
 	snippet: string
 }
 
+export interface ReferenceProject {
+	id: number
+	name: string
+}
+
 export interface Project {
 	id: number
 	name: string
@@ -114,8 +119,7 @@ export interface Project {
 	created_at: string
 	folders: ProjectFolder[]
 	organize_result?: OrganizeResult
-	based_on_project_id: number | null
-	based_on_project_name: string | null
+	reference_projects: ReferenceProject[]
 }
 
 export interface PendingPermissionRequest {
@@ -250,7 +254,7 @@ export const api = {
 		token: string,
 		sourcePath?: string,
 		classificationDecisions?: ClassificationDecision[],
-		basedOnProjectId?: number,
+		basedOnProjectIds?: number[],
 	) =>
 		request<Project>(
 			"/projects",
@@ -260,7 +264,7 @@ export const api = {
 					name,
 					source_path: sourcePath ?? null,
 					classification_decisions: classificationDecisions ?? null,
-					based_on_project_id: basedOnProjectId ?? null,
+					based_on_project_ids: basedOnProjectIds ?? null,
 				}),
 			},
 			token,
@@ -269,10 +273,17 @@ export const api = {
 	deleteProject: (projectId: number, token: string) =>
 		request<{ message: string }>(`/projects/${projectId}`, { method: "DELETE" }, token),
 
-	updateProjectBasedOn: (projectId: number, basedOnProjectId: number | null, token: string) =>
-		request<{ id: number; based_on_project_id: number | null }>(
-			`/projects/${projectId}`,
-			{ method: "PATCH", body: JSON.stringify({ based_on_project_id: basedOnProjectId }) },
+	addProjectReference: (projectId: number, referenceProjectId: number, token: string) =>
+		request<ReferenceProject>(
+			`/projects/${projectId}/references/${referenceProjectId}`,
+			{ method: "POST" },
+			token,
+		),
+
+	removeProjectReference: (projectId: number, referenceProjectId: number, token: string) =>
+		request<{ message: string }>(
+			`/projects/${projectId}/references/${referenceProjectId}`,
+			{ method: "DELETE" },
 			token,
 		),
 

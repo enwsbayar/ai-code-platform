@@ -6,11 +6,11 @@ baglam enjeksiyonu icin kullanilir. stdout'a yalnizca duz metin (chunk'lar) yaza
 hook script bunu contextModification olarak Cline'a doner.
 
 Kod chunk'lari varsayilan olarak DAHIL DEGIL (include_code=False) - sadece
-kurumsal dokuman turleri icin tasarlandi. Ancak proje bir referans projeye
-bagliysa (based_on_project_id), kod aramasi da zorunlu olarak acilir: aksi
-halde referans projenin RAG'e indexlenmis kodu hicbir zaman otomatik
-enjekte edilmiyor, ve TaskStart'taki REFERANS_PROJE hatirlatmasi tek
-basina yetersiz kaliyor - modelin kendiliginden search_codebase cagirmasina
+kurumsal dokuman turleri icin tasarlandi. Ancak proje bir (veya birden fazla)
+referans projeye bagliysa (project_references), kod aramasi da zorunlu
+olarak acilir: aksi halde referans projelerin RAG'e indexlenmis kodu hicbir
+zaman otomatik enjekte edilmiyor, ve TaskStart'taki REFERANS_PROJE hatirlatmasi
+tek basina yetersiz kaliyor - modelin kendiliginden search_codebase cagirmasina
 guvenmek gerekiyor, bu da ayni Faz 0.3 sorununun bir baska gorunumu (canli
 testte dogrulandi: model hic search_codebase cagirmadan referans projeyle
 alakasiz bir kod uretti).
@@ -52,7 +52,7 @@ def main() -> None:
         print(f"[hook_query] kimlik cozulemedi: {exc}", file=sys.stderr)
         return
 
-    include_code = bool(identity.reference_workspace_path)
+    include_code = bool(identity.reference_workspace_paths)
     try:
         chunks = retrieve(
             query, identity.index_roots, top_k=5,

@@ -77,7 +77,7 @@ function NewProjectModal({
 	const [mode, setMode] = useState<ProjectMode>("new")
 	const [name, setName] = useState("")
 	const [sourcePath, setSourcePath] = useState("")
-	const [basedOnProjectId, setBasedOnProjectId] = useState<number | "">("")
+	const [basedOnProjectIds, setBasedOnProjectIds] = useState<Set<number>>(new Set())
 	const [isSubmitting, setIsSubmitting] = useState(false)
 	const [error, setError] = useState<string | undefined>(undefined)
 	const [createdProject, setCreatedProject] = useState<Project | null>(null)
@@ -135,7 +135,7 @@ function NewProjectModal({
 				user.token,
 				mode === "import" ? sourcePath.trim() : undefined,
 				classificationDecisions,
-				mode === "new" && basedOnProjectId !== "" ? basedOnProjectId : undefined,
+				mode === "new" && basedOnProjectIds.size > 0 ? [...basedOnProjectIds] : undefined,
 			)
 			if (project.organize_result && project.organize_result.status === "organized") {
 				setCreatedProject(project)
@@ -438,24 +438,34 @@ function NewProjectModal({
 							<p className="text-xs text-slate-400">FRONTEND/ ve BACKEND/ klasörleri otomatik oluşturulacak.</p>
 							{existingProjects.length > 0 && (
 								<div className="flex flex-col gap-1.5">
-									<label className="text-sm font-medium text-slate-700 dark:text-slate-300" htmlFor="based-on-project">
-										Referans proje (opsiyonel)
-									</label>
-									<select
-										className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100"
-										id="based-on-project"
-										onChange={(e) => setBasedOnProjectId(e.target.value ? Number(e.target.value) : "")}
-										value={basedOnProjectId}>
-										<option value="">— Yok —</option>
+									<span className="text-sm font-medium text-slate-700 dark:text-slate-300">
+										Referans projeler (opsiyonel, birden fazla seçilebilir)
+									</span>
+									<div className="flex flex-col gap-1 rounded-lg border border-slate-300 bg-white p-2 max-h-32 overflow-y-auto dark:border-slate-600 dark:bg-slate-700">
 										{existingProjects.map((p) => (
-											<option key={p.id} value={p.id}>
+											<label
+												className="flex items-center gap-2 rounded px-1.5 py-1 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-100 dark:hover:bg-slate-600"
+												key={p.id}>
+												<input
+													checked={basedOnProjectIds.has(p.id)}
+													className="rounded border-slate-300"
+													onChange={(e) =>
+														setBasedOnProjectIds((prev) => {
+															const next = new Set(prev)
+															if (e.target.checked) next.add(p.id)
+															else next.delete(p.id)
+															return next
+														})
+													}
+													type="checkbox"
+												/>
 												{p.name}
-											</option>
+											</label>
 										))}
-									</select>
+									</div>
 									<p className="text-xs text-slate-400">
-										Seçilirse Cline bu projede çalışırken referans projenin (analiz edilmiş/RAG'e
-										indexlenmiş) koduna da bakabilir — ama ona hiçbir zaman yazamaz, sadece bu yeni
+										Seçilirse Cline bu projede çalışırken referans projelerin (analiz edilmiş/RAG'e
+										indexlenmiş) koduna da bakabilir — ama onlara hiçbir zaman yazamaz, sadece bu yeni
 										projeyi inşa eder.
 									</p>
 								</div>
@@ -1040,31 +1050,32 @@ function ProjectNode({
 	onAddMember: () => void
 	onFileAccess: () => void
 	onDelete: () => void
-	onDisconnect: () => void
+	onDisconnect: (referenceProjectId: number) => void
 }) {
 	return (
 		<div
-			className="absolute rounded-xl border border-slate-200 bg-white shadow-sm select-none dark:border-slate-700 dark:bg-slate-800"
+			className="absolute rounded-xl border border-slate-200 bg-white shadow-sm select-none cursor-grab active:cursor-grabbing dark:border-slate-700 dark:bg-slate-800"
 			data-project-node-id={project.id}
+			onMouseDown={(e) => onStartMove(e, project.id)}
 			style={{ left: position.x, top: position.y, width: NODE_WIDTH }}>
-			<div
-				className="flex items-center gap-2 rounded-t-xl bg-slate-50 px-3 py-2 border-b border-slate-100 cursor-grab active:cursor-grabbing dark:bg-slate-900/40 dark:border-slate-700"
-				onMouseDown={(e) => onStartMove(e, project.id)}>
+			<div className="flex items-center gap-2 rounded-t-xl bg-slate-50 px-3 py-2 border-b border-slate-100 dark:bg-slate-900/40 dark:border-slate-700">
 				<FolderIcon className="size-4 text-indigo-500 shrink-0" />
 				<p className="text-sm font-medium text-slate-800 truncate dark:text-slate-100">{project.name}</p>
 			</div>
-			{project.based_on_project_name && (
-				<div className="flex items-center gap-1 px-3 pt-1.5">
-					<p className="text-[11px] text-indigo-500 truncate flex-1 min-w-0">
-						Referans: {project.based_on_project_name}
-					</p>
-					<button
-						className="shrink-0 text-slate-400 hover:text-red-600"
-						onClick={onDisconnect}
-						title="Bağlantıyı kaldır"
-						type="button">
-						<XIcon className="size-3" />
-					</button>
+			{project.reference_projects.length > 0 && (
+				<div className="flex flex-col gap-0.5 px-3 pt-1.5">
+					{project.reference_projects.map((ref) => (
+						<div className="flex items-center gap-1" key={ref.id}>
+							<p className="text-[11px] text-indigo-500 truncate flex-1 min-w-0">Referans: {ref.name}</p>
+							<button
+								className="shrink-0 text-slate-400 hover:text-red-600"
+								onClick={() => onDisconnect(ref.id)}
+								title="Bağlantıyı kaldır"
+								type="button">
+								<XIcon className="size-3" />
+							</button>
+						</div>
+					))}
 				</div>
 			)}
 			<div className="flex flex-wrap gap-1 p-2">
@@ -1139,7 +1150,7 @@ function ProjectCanvas({
 	const [positions, setPositions] = useState<Record<number, { x: number; y: number }>>(() => {
 		// F5'te grid'e sifirlanmasin diye kart konumlari tarayicida saklaniyor -
 		// sadece bu bilgisayarda/tarayicida kalici, sunucuya yazilmiyor (yalnizca
-		// based_on_project_id gercek/paylasilan veri, konumlar salt UI rahatligi).
+		// reference_projects gercek/paylasilan veri, konumlar salt UI rahatligi).
 		try {
 			const raw = localStorage.getItem(CANVAS_POSITIONS_KEY)
 			return raw ? JSON.parse(raw) : {}
@@ -1241,7 +1252,12 @@ function ProjectCanvas({
 	// kaydiriyoruz - Figma/Miro tarzi "tut ve gezin". Sag tik (context menu) ile
 	// karistirmamak icin sadece sol tik (button 0) tetikler.
 	const handleContainerMouseDown = (e: React.MouseEvent) => {
-		if (e.button !== 0) return
+		// Orta tik (button === 1) - sol tik baska bir amaca ayrilacak (bkz.
+		// kullanicidan gelecek sonraki not), sag tik zaten sag-tik menusu icin
+		// kullaniliyor. Tarayicinin orta-tik varsayilan davranisini (autoscroll
+		// ikonu) engellemek icin preventDefault sart.
+		if (e.button !== 1) return
+		e.preventDefault()
 		setContextMenu(null)
 		dragState.current = {
 			mode: "pan",
@@ -1263,10 +1279,10 @@ function ProjectCanvas({
 		setZoom(1)
 	}
 
-	const handleDisconnect = (projectId: number) => {
+	const handleDisconnect = (projectId: number, referenceProjectId: number) => {
 		setError(undefined)
 		api
-			.updateProjectBasedOn(projectId, null, token)
+			.removeProjectReference(projectId, referenceProjectId, token)
 			.then(onRefresh)
 			.catch((err) => setError(err instanceof Error ? err.message : "Bağlantı kaldırılamadı."))
 	}
@@ -1301,7 +1317,7 @@ function ProjectCanvas({
 				if (targetId && targetId !== fromId) {
 					setError(undefined)
 					api
-						.updateProjectBasedOn(fromId, targetId, token)
+						.addProjectReference(fromId, targetId, token)
 						.then(onRefresh)
 						.catch((err) => setError(err instanceof Error ? err.message : "Bağlanamadı."))
 				}
@@ -1387,23 +1403,25 @@ function ProjectCanvas({
 								<path d="M0,0 L8,4 L0,8 z" fill="#6366f1" />
 							</marker>
 						</defs>
-						{projects.map((p) => {
-							if (!p.based_on_project_id) return null
+						{projects.flatMap((p) => {
 							const from = positions[p.id]
-							const to = positions[p.based_on_project_id]
-							if (!from || !to) return null
-							return (
-								<line
-									key={p.id}
-									markerEnd="url(#canvas-arrow)"
-									stroke="#6366f1"
-									strokeWidth={2}
-									x1={from.x + NODE_WIDTH}
-									x2={to.x}
-									y1={from.y + CONNECTOR_DOT_Y}
-									y2={to.y + CONNECTOR_DOT_Y}
-								/>
-							)
+							if (!from) return []
+							return p.reference_projects.map((ref) => {
+								const to = positions[ref.id]
+								if (!to) return null
+								return (
+									<line
+										key={`${p.id}-${ref.id}`}
+										markerEnd="url(#canvas-arrow)"
+										stroke="#6366f1"
+										strokeWidth={2}
+										x1={from.x + NODE_WIDTH}
+										x2={to.x}
+										y1={from.y + CONNECTOR_DOT_Y}
+										y2={to.y + CONNECTOR_DOT_Y}
+									/>
+								)
+							})
 						})}
 						{connectPreview &&
 							(() => {
@@ -1428,7 +1446,7 @@ function ProjectCanvas({
 							key={p.id}
 							onAddMember={() => onAddMember(p)}
 							onDelete={() => onDelete(p)}
-							onDisconnect={() => handleDisconnect(p.id)}
+							onDisconnect={(refId) => handleDisconnect(p.id, refId)}
 							onFileAccess={() => onFileAccess(p)}
 							onStartConnect={handleStartConnect}
 							onStartMove={handleStartMove}
@@ -1797,10 +1815,10 @@ export function ManagerDashboard() {
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [user])
 
-	const handleDisconnectProject = async (p: Project) => {
+	const handleDisconnectProject = async (p: Project, referenceProjectId: number) => {
 		if (!user) return
 		try {
-			await api.updateProjectBasedOn(p.id, null, user.token)
+			await api.removeProjectReference(p.id, referenceProjectId, user.token)
 			showToast(`"${p.name}" referans bağlantısı kaldırıldı.`, "success")
 			loadData()
 		} catch (err) {
@@ -1811,7 +1829,7 @@ export function ManagerDashboard() {
 	const handleConnectProject = async (p: Project, basedOnProjectId: number) => {
 		if (!user) return
 		try {
-			await api.updateProjectBasedOn(p.id, basedOnProjectId, user.token)
+			await api.addProjectReference(p.id, basedOnProjectId, user.token)
 			showToast(`"${p.name}" referans projeye bağlandı.`, "success")
 			loadData()
 		} catch (err) {
@@ -2015,36 +2033,43 @@ export function ManagerDashboard() {
 												<p className="text-xs text-slate-400 dark:text-slate-500">
 													{p.folders.map((f) => f.folder_name).join(" · ")}
 												</p>
-												{p.based_on_project_name ? (
-													<p className="flex items-center gap-1 text-xs text-indigo-500 mt-0.5 dark:text-indigo-400">
-														Referans: {p.based_on_project_name}
+												{p.reference_projects.map((ref) => (
+													<p
+														className="flex items-center gap-1 text-xs text-indigo-500 mt-0.5 dark:text-indigo-400"
+														key={ref.id}>
+														Referans: {ref.name}
 														<button
 															className="text-slate-400 hover:text-red-600 dark:text-slate-500 dark:hover:text-red-400"
-															onClick={() => handleDisconnectProject(p)}
+															onClick={() => handleDisconnectProject(p, ref.id)}
 															title="Bağlantıyı kaldır"
 															type="button">
 															<XIcon className="size-3" />
 														</button>
 													</p>
-												) : (
-													projects.length > 1 && (
-														<select
-															className="mt-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-xs text-slate-500 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-400"
-															onChange={(e) => {
-																if (e.target.value) handleConnectProject(p, Number(e.target.value))
-															}}
-															value="">
-															<option value="">+ Referans proje seç</option>
-															{projects
-																.filter((other) => other.id !== p.id)
-																.map((other) => (
+												))}
+												{(() => {
+													const linkedIds = new Set(p.reference_projects.map((ref) => ref.id))
+													const options = projects.filter(
+														(other) => other.id !== p.id && !linkedIds.has(other.id),
+													)
+													return (
+														options.length > 0 && (
+															<select
+																className="mt-1 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-xs text-slate-500 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-400"
+																onChange={(e) => {
+																	if (e.target.value) handleConnectProject(p, Number(e.target.value))
+																}}
+																value="">
+																<option value="">+ Referans proje seç</option>
+																{options.map((other) => (
 																	<option key={other.id} value={other.id}>
 																		{other.name}
 																	</option>
 																))}
-														</select>
+															</select>
+														)
 													)
-												)}
+												})()}
 											</div>
 										</div>
 										<div className="flex flex-wrap items-center gap-2">
