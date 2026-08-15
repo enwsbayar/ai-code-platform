@@ -102,9 +102,10 @@ yalnizca test icindi. Platformun tek odagi artik **referans-proje** ozelligi:
    **"Analizle"** ile RAG'e indekslenir.
 2. Ikinci, bos bir proje olusturulur; Canvas gorunumunde kartlar arasi
    surukle-birak (ya da liste gorunumunde "+ Referans proje sec") ile birinci
-   projeye **referans** olarak baglanir (`projects.based_on_project_id`, pure
+   projeye **referans** olarak baglanir (`project_references` cok-a-cok join
+   tablosu - bir proje birden fazla referans projeye baglanabilir; pure
    mantiksal DB linki - fiziksel olarak workspace/ altinda ayri kardes
-   klasorler, ikinci proje birinciye ASLA yazamaz).
+   klasorler, ikinci proje birincilere ASLA yazamaz).
 3. Ikinci proje VS Code'da acilir, Cline'a bir seyler yazdirilir - model
    referans projenin konvansiyonlarina/implementasyonuna bakip ona uygun kod
    uretmeli.

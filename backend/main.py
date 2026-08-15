@@ -143,21 +143,15 @@ class CreateProjectRequest(BaseModel):
     # gosterilmeli, buraya onaylanan/duzenlenen alt kume gonderilir - hicbir
     # dosya yonetici onayi olmadan tasinmaz (bkz. llm_organizer.py).
     classification_decisions: Optional[list[ClassificationDecision]] = None
-    # Bu proje, baska (onceden ice aktarilip RAG'e indexlenmis) bir projeyi
-    # REFERANS alarak mi olusturuluyor? Salt mantiksal bir bag - fiziksel olarak
-    # iki proje workspace/ altinda ayri kardes klasorlerdir, Proje 1'e hicbir
-    # yazma erisimi verilmez (zaten role_file_patterns yalnizca KENDI project_id'sine
-    # gore tanimli - farkli bir projenin mutlak yoluna yazma denemesi hicbir
-    # deseni eslesmedigi icin varsayilan-red ile zaten reddedilir). Cline, bu
-    # projede calisirken RAG aramasi hem bu projeyi hem referans projeyi tarar
-    # (bkz. identity.py get_identity - index_roots).
-    based_on_project_id: Optional[int] = None
-
-class UpdateProjectRequest(BaseModel):
-    # null gonderilirse referans kaldirilir (SetField ayrimi yapmiyoruz - bu
-    # alan zaten baska hicbir sey icin kullanilmiyor, "gonderilmedi" ile
-    # "bilerek null" arasinda fark yok).
-    based_on_project_id: Optional[int] = None
+    # Bu proje, baska (onceden ice aktarilip RAG'e indexlenmis) bir veya birden
+    # fazla projeyi REFERANS alarak mi olusturuluyor? Salt mantiksal bir bag -
+    # fiziksel olarak iki proje workspace/ altinda ayri kardes klasorlerdir,
+    # Proje 1'e hicbir yazma erisimi verilmez (zaten role_file_patterns yalnizca
+    # KENDI project_id'sine gore tanimli - farkli bir projenin mutlak yoluna
+    # yazma denemesi hicbir deseni eslesmedigi icin varsayilan-red ile zaten
+    # reddedilir). Cline, bu projede calisirken RAG aramasi bu projeyi VE tum
+    # referans projeleri tarar (bkz. identity.py get_identity - index_roots).
+    based_on_project_ids: Optional[list[int]] = None
 
 class CreatePermissionRequest(BaseModel):
     project_id: int
@@ -677,15 +671,25 @@ def list_projects(user: dict = Depends(get_current_user)):
         role = cursor.fetchone()
         is_manager = bool(role) and role["name"] == "manager"
 
+        # reference_projects, project_folders'la ayni sorguda dogrudan JOIN
+        # EDILMIYOR - ikisi de p'ye gore cok-a-bir oldugundan (bir proje birden
+        # fazla klasore VE birden fazla referansa sahip olabilir), tek sorguda
+        # birlikte JOIN edilirlerse carpimsal (cross-join) sahte satirlar
+        # olusur ve json_agg her ikisini de yanlis/tekrarli dondurur. Bunun
+        # yerine bagimsiz bir korele alt-sorgu kullaniliyor.
         base_query = """
             SELECT p.id, p.name, p.created_by, p.created_at, p.workspace_path,
-                   p.based_on_project_id, MAX(bp.name) AS based_on_project_name,
                    COALESCE(json_agg(
                        json_build_object('id', f.id, 'folder_name', f.folder_name, 'folder_path', f.folder_path)
-                   ) FILTER (WHERE f.id IS NOT NULL), '[]') AS folders
+                   ) FILTER (WHERE f.id IS NOT NULL), '[]') AS folders,
+                   (
+                       SELECT COALESCE(json_agg(json_build_object('id', rp.id, 'name', rp.name)), '[]')
+                       FROM project_references pr
+                       JOIN projects rp ON rp.id = pr.reference_project_id
+                       WHERE pr.project_id = p.id
+                   ) AS reference_projects
             FROM projects p
             LEFT JOIN project_folders f ON f.project_id = p.id
-            LEFT JOIN projects bp ON bp.id = p.based_on_project_id
         """
 
         if is_manager:
@@ -820,19 +824,26 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
         container_path = Path(WORKSPACE_ROOT, path_segment).resolve()
         workspace_path = _host_join(HOST_WORKSPACE_ROOT, path_segment)
 
-        if request.based_on_project_id is not None:
-            cursor.execute("SELECT id FROM projects WHERE id = %s", (request.based_on_project_id,))
-            if not cursor.fetchone():
+        based_on_project_ids = list(dict.fromkeys(request.based_on_project_ids or []))
+        reference_projects = []
+        if based_on_project_ids:
+            cursor.execute(
+                "SELECT id, name FROM projects WHERE id = ANY(%s)", (based_on_project_ids,)
+            )
+            found = {r["id"]: r["name"] for r in cursor.fetchall()}
+            missing = [i for i in based_on_project_ids if i not in found]
+            if missing:
                 raise HTTPException(status_code=400, detail="Referans verilen proje bulunamadı.")
+            reference_projects = [{"id": i, "name": found[i]} for i in based_on_project_ids]
 
         try:
             cursor.execute(
                 """
-                INSERT INTO projects (name, created_by, workspace_path, based_on_project_id)
-                VALUES (%s, %s, %s, %s)
-                RETURNING id, name, created_by, created_at, workspace_path, based_on_project_id
+                INSERT INTO projects (name, created_by, workspace_path)
+                VALUES (%s, %s, %s)
+                RETURNING id, name, created_by, created_at, workspace_path
                 """,
-                (request.name, int(user["sub"]), workspace_path, request.based_on_project_id)
+                (request.name, int(user["sub"]), workspace_path)
             )
         except psycopg2.errors.UniqueViolation:
             conn.rollback()
@@ -841,6 +852,12 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
                 detail=f"'{request.name}' isminde bir proje zaten var."
             )
         project = cursor.fetchone()
+
+        for ref_id in based_on_project_ids:
+            cursor.execute(
+                "INSERT INTO project_references (project_id, reference_project_id) VALUES (%s, %s)",
+                (project["id"], ref_id)
+            )
 
         folders = []
         for folder_name in ("FRONTEND", "BACKEND"):
@@ -880,7 +897,7 @@ def create_project(request: CreateProjectRequest, user: dict = Depends(require_m
         except OSError:
             pass
 
-        response = {**project, "folders": folders}
+        response = {**project, "folders": folders, "reference_projects": reference_projects}
         if organize_result is not None:
             response["organize_result"] = organize_result
         return response
@@ -949,51 +966,73 @@ def delete_project(project_id: int, user: dict = Depends(require_manager)):
         cursor.close()
         conn.close()
 
-@app.patch("/projects/{project_id}")
-def update_project(project_id: int, request: UpdateProjectRequest, user: dict = Depends(require_manager)):
-    # Canvas'ta iki proje kutusu arasinda kablo cekince cagrilir - projeler
-    # olusturulduktan SONRA da referans iliskisi kurulabilsin/degistirilebilsin/
-    # kaldirilabilsin diye (POST /projects yalnizca OLUSTURMA anindaki referansi
-    # kabul ediyordu).
+def _reference_reaches(cursor, start_id: int, target_id: int) -> bool:
+    # start_id'den baslayip mevcut referans kenarlari boyunca ilerleyerek
+    # target_id'ye ulasilabiliyor mu? (start_id -> target_id) kenari eklenmeden
+    # ONCE cagrilir - eger zaten ulasilabiliyorsa, bu kenar bir dongu olusturur
+    # (A -> B -> ... -> A). Coklu-referans grafinde "yukari tek zincir" artik
+    # gecerli olmadigindan (bir projenin birden fazla referansi olabilir) BFS
+    # kullaniliyor.
+    visited = {start_id}
+    queue = [start_id]
+    while queue:
+        current = queue.pop()
+        if current == target_id:
+            return True
+        cursor.execute("SELECT reference_project_id FROM project_references WHERE project_id = %s", (current,))
+        for row in cursor.fetchall():
+            next_id = row["reference_project_id"]
+            if next_id not in visited:
+                visited.add(next_id)
+                queue.append(next_id)
+    return False
+
+@app.post("/projects/{project_id}/references/{reference_project_id}")
+def add_project_reference(project_id: int, reference_project_id: int, user: dict = Depends(require_manager)):
+    # Canvas'ta bir proje kutusundan digerine kablo cekince cagrilir - mevcut
+    # referanslari degistirmez, yeni bir tane EKLER (coklu referans).
     conn = get_connection()
     cursor = conn.cursor()
     try:
+        if project_id == reference_project_id:
+            raise HTTPException(status_code=400, detail="Bir proje kendisini referans alamaz.")
+
         cursor.execute("SELECT id FROM projects WHERE id = %s", (project_id,))
         if not cursor.fetchone():
             raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+        cursor.execute("SELECT id, name FROM projects WHERE id = %s", (reference_project_id,))
+        reference = cursor.fetchone()
+        if not reference:
+            raise HTTPException(status_code=400, detail="Referans verilen proje bulunamadı.")
 
-        target_id = request.based_on_project_id
-        if target_id is not None:
-            if target_id == project_id:
-                raise HTTPException(status_code=400, detail="Bir proje kendisini referans alamaz.")
-
-            cursor.execute("SELECT id FROM projects WHERE id = %s", (target_id,))
-            if not cursor.fetchone():
-                raise HTTPException(status_code=400, detail="Referans verilen proje bulunamadı.")
-
-            # Dongu koruması: hedeften baslayip zincir boyunca yukari cikip
-            # project_id'ye ulasiliyor mu diye bak (en fazla 50 adim - gercek
-            # bir dongu olmadikca bu kadar derin bir zincir olusmaz).
-            current = target_id
-            for _ in range(50):
-                cursor.execute("SELECT based_on_project_id FROM projects WHERE id = %s", (current,))
-                row = cursor.fetchone()
-                if not row or row["based_on_project_id"] is None:
-                    break
-                current = row["based_on_project_id"]
-                if current == project_id:
-                    raise HTTPException(
-                        status_code=400,
-                        detail="Bu bağlantı bir döngü oluşturur (A → B → ... → A).",
-                    )
+        if _reference_reaches(cursor, reference_project_id, project_id):
+            raise HTTPException(
+                status_code=400,
+                detail="Bu bağlantı bir döngü oluşturur (A → B → ... → A).",
+            )
 
         cursor.execute(
-            "UPDATE projects SET based_on_project_id = %s WHERE id = %s RETURNING id, based_on_project_id",
-            (target_id, project_id),
+            "INSERT INTO project_references (project_id, reference_project_id) VALUES (%s, %s) "
+            "ON CONFLICT DO NOTHING",
+            (project_id, reference_project_id),
         )
-        updated = cursor.fetchone()
         conn.commit()
-        return updated
+        return {"id": reference["id"], "name": reference["name"]}
+    finally:
+        cursor.close()
+        conn.close()
+
+@app.delete("/projects/{project_id}/references/{reference_project_id}")
+def remove_project_reference(project_id: int, reference_project_id: int, user: dict = Depends(require_manager)):
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            "DELETE FROM project_references WHERE project_id = %s AND reference_project_id = %s",
+            (project_id, reference_project_id),
+        )
+        conn.commit()
+        return {"message": "Referans kaldırıldı."}
     finally:
         cursor.close()
         conn.close()
@@ -1583,17 +1622,23 @@ def get_workspace_acl(project_name: str, user: dict = Depends(get_current_user))
             raise HTTPException(status_code=409, detail="Panel oturumu kapalı.")
 
         cursor.execute(
-            """
-            SELECT p.id, p.workspace_path, bp.name AS based_on_project_name
-            FROM projects p
-            LEFT JOIN projects bp ON bp.id = p.based_on_project_id
-            WHERE p.name = %s
-            """,
+            "SELECT id, workspace_path FROM projects WHERE name = %s",
             (project_name,)
         )
         project = cursor.fetchone()
         if not project:
             raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        cursor.execute(
+            """
+            SELECT rp.name FROM project_references pr
+            JOIN projects rp ON rp.id = pr.reference_project_id
+            WHERE pr.project_id = %s
+            ORDER BY rp.name
+            """,
+            (project["id"],)
+        )
+        reference_project_names = [r["name"] for r in cursor.fetchall()]
 
         cursor.execute(
             "SELECT folder_path, can_read, can_write FROM role_file_patterns WHERE role_id = %s AND project_id = %s",
@@ -1626,7 +1671,7 @@ def get_workspace_acl(project_name: str, user: dict = Depends(get_current_user))
             "wildcard_write": wildcard_write,
             "folders": folders,
             "write_overrides": overrides,
-            "based_on_project_name": project["based_on_project_name"],
+            "reference_project_names": reference_project_names,
         }
     finally:
         cursor.close()
