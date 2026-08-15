@@ -2,16 +2,25 @@ import {
 	ActivityIcon,
 	BellIcon,
 	CheckIcon,
+	ChevronRightIcon,
 	ClockIcon,
 	ExternalLinkIcon,
+	FolderClosedIcon,
 	FolderIcon,
+	FolderOutputIcon,
+	HomeIcon,
 	KeyRoundIcon,
 	LocateFixedIcon,
 	LayoutDashboardIcon,
+	Link2Icon,
 	LoaderCircleIcon,
+	LogInIcon,
 	LogOutIcon,
+	PaletteIcon,
+	PencilIcon,
 	PlusIcon,
 	SearchIcon,
+	StickyNoteIcon,
 	Trash2Icon,
 	UserPlusIcon,
 	UsersIcon,
@@ -23,6 +32,7 @@ import { useEscapeKey } from "../lib/useEscapeKey"
 import { SkeletonRows } from "../components/Skeleton"
 import { ThemeToggle } from "../components/ThemeToggle"
 import { useAuth } from "../context/AuthContext"
+import { useTheme } from "../context/ThemeContext"
 import { useToast } from "../context/ToastContext"
 import {
 	api,
@@ -1024,15 +1034,93 @@ function ChunksModal({
 
 const NODE_WIDTH = 224
 const CANVAS_POSITIONS_KEY = "cline_project_canvas_positions"
+const CANVAS_STATE_KEY = "cline_canvas_prototype"
 // Baglanti tutamacinin (mavi nokta) dikey merkezi: "top-6" (24px) + "size-4"
 // yuksekliginin yarisi (8px) = 32px. Onceden 24 kullaniliyordu - ok bu yuzden
 // noktanin biraz USTUNDEN cikiyordu, noktanin merkezinden degil.
 const CONNECTOR_DOT_Y = 32
 
+// Canvas "dosya sistemi" prototipi - projeler VE dosyalar ayni canvas uzerinde
+// tek bir dugum-anahtari (node key) uzayinda yasar, boylece surukleme/baglanti
+// kodu ikisini de aynı sekilde ele alabilir. "p<id>" gercek (backend) projeler,
+// "f<id>" prototip dosyalari, __entry__/__exit__ ise bir dosyanin icine
+// girildiginde goruntulenen sabit giris/cikis dugumleri icin.
+const projectKey = (id: number) => `p${id}`
+const fileKeyOf = (id: string) => `f${id}`
+const commentKeyOf = (id: string) => `c${id}`
+const externalKeyOf = (projectId: number) => `ext:${projectKey(projectId)}`
+const ENTRY_KEY = "__entry__"
+const EXIT_KEY = "__exit__"
+const ROOT_SPACE = "root"
+const NODE_APPROX_HEIGHT = 90
+const DEFAULT_COMMENT_WIDTH = 320
+const DEFAULT_COMMENT_HEIGHT = 200
+const COMMENT_TITLE_HEIGHT = 36
+
+// Dosya/yorum kutusu renkleri - Tailwind'in JIT taramasi calisma-zamaninda
+// olusturulan `bg-${renk}-500` gibi dinamik sinif adlarini YAKALAYAMADIGI icin
+// (statik string analiziyle calisir) burada dogrudan hex degerlerle tanimliyoruz
+// ve inline style ile uyguluyoruz.
+const COLOR_PRESETS = {
+	amber: { light: "#fef3c7", border: "#fcd34d", text: "#b45309", dark: "rgba(120,53,15,0.35)", darkBorder: "#92400e", darkText: "#fbbf24" },
+	sky: { light: "#e0f2fe", border: "#7dd3fc", text: "#0369a1", dark: "rgba(12,74,110,0.35)", darkBorder: "#075985", darkText: "#38bdf8" },
+	emerald: { light: "#d1fae5", border: "#6ee7b7", text: "#047857", dark: "rgba(6,78,59,0.35)", darkBorder: "#065f46", darkText: "#34d399" },
+	rose: { light: "#ffe4e6", border: "#fda4af", text: "#be123c", dark: "rgba(80,7,36,0.35)", darkBorder: "#9f1239", darkText: "#fb7185" },
+	violet: { light: "#ede9fe", border: "#c4b5fd", text: "#6d28d9", dark: "rgba(46,16,101,0.35)", darkBorder: "#5b21b6", darkText: "#a78bfa" },
+	slate: { light: "#f1f5f9", border: "#cbd5e1", text: "#334155", dark: "rgba(30,41,59,0.5)", darkBorder: "#475569", darkText: "#cbd5e1" },
+} as const
+type ColorName = keyof typeof COLOR_PRESETS
+const DEFAULT_FILE_COLOR: ColorName = "amber"
+const DEFAULT_COMMENT_COLOR: ColorName = "sky"
+
+function themedColor(name: ColorName, isDark: boolean) {
+	const preset = COLOR_PRESETS[name]
+	return isDark
+		? { bg: preset.dark, border: preset.darkBorder, text: preset.darkText }
+		: { bg: preset.light, border: preset.border, text: preset.text }
+}
+
+interface CanvasFile {
+	id: string
+	name: string
+	color: ColorName
+}
+
+interface CanvasComment {
+	id: string
+	text: string
+	color: ColorName
+	width: number
+	height: number
+}
+
+interface CanvasLink {
+	id: string
+	space: string
+	from: string
+	// "to" normal bir dugum-anahtari OLABILIR (ayni uzayda) ya da "ext:p<id>"
+	// olabilir - dosyanin/giris-cikis modulunun DISARIDAKI (baska bir uzaydaki)
+	// bir gercek projeye referans verdigini temsil eder. Disaridaki proje bu
+	// uzayda hic render edilmedigi icin cizgi yerine kucuk bir "rozet" olarak
+	// gosterilir (bkz. PortNode/FileNode externalRefs).
+	to: string
+}
+
+interface CanvasPrototypeState {
+	files: CanvasFile[]
+	comments: CanvasComment[]
+	// nodeKey -> onu barindiran "uzay" (ROOT_SPACE ya da fileKeyOf(parentFileId))
+	membership: Record<string, string>
+	links: CanvasLink[]
+	// uzay -> (nodeKey -> konum). Her uzayin kendi bagimsiz yerlesimi var.
+	positions: Record<string, Record<string, { x: number; y: number }>>
+}
+
 function ProjectNode({
 	project,
 	position,
 	token,
+	selected,
 	onStartMove,
 	onStartConnect,
 	onViewChunks,
@@ -1040,23 +1128,37 @@ function ProjectNode({
 	onFileAccess,
 	onDelete,
 	onDisconnect,
+	onTakeOut,
+	hasConnections,
+	onDisconnectAll,
 }: {
 	project: Project
 	position: { x: number; y: number }
 	token: string
-	onStartMove: (e: React.MouseEvent, projectId: number) => void
-	onStartConnect: (e: React.MouseEvent, projectId: number) => void
+	selected: boolean
+	onStartMove: (e: React.MouseEvent, key: string) => void
+	onStartConnect: (e: React.MouseEvent, key: string) => void
 	onViewChunks: () => void
 	onAddMember: () => void
 	onFileAccess: () => void
 	onDelete: () => void
 	onDisconnect: (referenceProjectId: number) => void
+	// Bu proje su an bir Dosya'nin icindeyse gecilir - tiklayinca bir ust
+	// uzaya (Ana Canvas ya da ust dosya) tasir. Root'ta iken hic gecilmez,
+	// buton gorunmez.
+	onTakeOut?: () => void
+	hasConnections: boolean
+	onDisconnectAll: () => void
 }) {
 	return (
 		<div
-			className="absolute rounded-xl border border-slate-200 bg-white shadow-sm select-none cursor-grab active:cursor-grabbing dark:border-slate-700 dark:bg-slate-800"
-			data-project-node-id={project.id}
-			onMouseDown={(e) => onStartMove(e, project.id)}
+			className={`absolute rounded-xl border bg-white shadow-sm select-none cursor-grab active:cursor-grabbing dark:bg-slate-800 ${
+				selected
+					? "border-indigo-400 ring-2 ring-indigo-400 dark:border-indigo-500 dark:ring-indigo-500"
+					: "border-slate-200 dark:border-slate-700"
+			}`}
+			data-canvas-node-key={projectKey(project.id)}
+			onMouseDown={(e) => onStartMove(e, projectKey(project.id))}
 			style={{ left: position.x, top: position.y, width: NODE_WIDTH }}>
 			<div className="flex items-center gap-2 rounded-t-xl bg-slate-50 px-3 py-2 border-b border-slate-100 dark:bg-slate-900/40 dark:border-slate-700">
 				<FolderIcon className="size-4 text-indigo-500 shrink-0" />
@@ -1107,6 +1209,15 @@ function ProjectNode({
 					type="button">
 					<Trash2Icon className="size-3.5" />
 				</button>
+				{onTakeOut && (
+					<button
+						className="flex size-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 border border-slate-200 dark:text-slate-400 dark:hover:bg-slate-700 dark:border-slate-600"
+						onClick={onTakeOut}
+						title="Dosyadan dışarı çıkar"
+						type="button">
+						<FolderOutputIcon className="size-3.5" />
+					</button>
+				)}
 				<div className="basis-full">
 					<AnalyzeControl onViewChunks={onViewChunks} project={project} token={token} />
 				</div>
@@ -1117,10 +1228,468 @@ function ProjectNode({
 				className="absolute -right-2.5 top-6 flex size-5 cursor-crosshair items-center justify-center rounded-full border-2 border-white bg-indigo-500 hover:scale-125 transition-transform"
 				onMouseDown={(e) => {
 					e.stopPropagation()
-					onStartConnect(e, project.id)
+					onStartConnect(e, projectKey(project.id))
 				}}
 				title="Başka bir projeye referans vermek için buradan sürükleyin"
 			/>
+			{hasConnections && (
+				<button
+					className="absolute -right-3.5 top-1.5 flex size-3.5 items-center justify-center rounded-full border border-white bg-red-500 text-white hover:scale-125 transition-transform dark:border-slate-800"
+					onClick={(e) => {
+						e.stopPropagation()
+						onDisconnectAll()
+					}}
+					onMouseDown={(e) => e.stopPropagation()}
+					title="Bu düğümün tüm bağlantılarını kaldır"
+					type="button">
+					<XIcon className="size-2.5" />
+				</button>
+			)}
+		</div>
+	)
+}
+
+// Dosya/yorum kutusu icin ortak renk secici - Tailwind dinamik sinif
+// uretemedigi icin (bkz. COLOR_PRESETS basligi) her ornek dogrudan hex
+// degerleriyle boyaniyor.
+function ColorSwatchPicker({ current, onPick, onClose }: { current: ColorName; onPick: (c: ColorName) => void; onClose: () => void }) {
+	return (
+		<div
+			className="absolute z-40 flex gap-1 rounded-lg border border-slate-200 bg-white p-1.5 shadow-lg dark:border-slate-700 dark:bg-slate-800"
+			onMouseDown={(e) => e.stopPropagation()}
+			style={{ top: "-2.25rem", left: 0 }}>
+			{(Object.keys(COLOR_PRESETS) as ColorName[]).map((c) => (
+				<button
+					className={`size-5 rounded-full transition-transform hover:scale-110 ${c === current ? "ring-2 ring-offset-1 ring-slate-400 dark:ring-offset-slate-800" : ""}`}
+					key={c}
+					onClick={() => {
+						onPick(c)
+						onClose()
+					}}
+					style={{ backgroundColor: COLOR_PRESETS[c].border }}
+					type="button"
+				/>
+			))}
+		</div>
+	)
+}
+
+function FileNode({
+	file,
+	position,
+	selected,
+	isRenaming,
+	onStartMove,
+	onStartConnect,
+	onEnter,
+	onDelete,
+	onStartRename,
+	onCommitRename,
+	onSetColor,
+	onTakeOut,
+	hasConnections,
+	onDisconnectAll,
+}: {
+	file: CanvasFile
+	position: { x: number; y: number }
+	selected: boolean
+	isRenaming: boolean
+	onStartMove: (e: React.MouseEvent, key: string) => void
+	onStartConnect: (e: React.MouseEvent, key: string) => void
+	onEnter: () => void
+	onDelete: () => void
+	onStartRename: () => void
+	onCommitRename: (name: string) => void
+	onSetColor: (color: ColorName) => void
+	onTakeOut?: () => void
+	hasConnections: boolean
+	onDisconnectAll: () => void
+}) {
+	const key = fileKeyOf(file.id)
+	const [draft, setDraft] = useState(file.name)
+	const [pickingColor, setPickingColor] = useState(false)
+	const { theme } = useTheme()
+	const c = themedColor(file.color, theme === "dark")
+	return (
+		<div
+			className={`toast-enter absolute rounded-xl border bg-white shadow-sm select-none cursor-grab active:cursor-grabbing dark:bg-slate-800 ${
+				selected
+					? "border-indigo-400 ring-2 ring-indigo-400 dark:border-indigo-500 dark:ring-indigo-500"
+					: "border-slate-200 dark:border-slate-700"
+			}`}
+			data-canvas-node-key={key}
+			onDoubleClick={onEnter}
+			onMouseDown={(e) => onStartMove(e, key)}
+			style={{ left: position.x, top: position.y, width: NODE_WIDTH }}>
+			<div
+				className="flex items-center gap-2 rounded-t-xl px-3 py-2 border-b"
+				style={{ backgroundColor: c.bg, borderColor: c.border }}>
+				<FolderClosedIcon className="size-4 shrink-0" style={{ color: c.text }} />
+				{isRenaming ? (
+					<input
+						autoFocus
+						className="min-w-0 flex-1 rounded border border-slate-300 bg-white px-1 py-0.5 text-sm text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100"
+						onBlur={() => onCommitRename(draft)}
+						onChange={(e) => setDraft(e.target.value)}
+						onKeyDown={(e) => {
+							if (e.key === "Enter") onCommitRename(draft)
+							if (e.key === "Escape") {
+								setDraft(file.name)
+								onCommitRename(file.name)
+							}
+						}}
+						onMouseDown={(e) => e.stopPropagation()}
+						value={draft}
+					/>
+				) : (
+					<p
+						className="text-sm font-medium text-slate-800 truncate dark:text-slate-100"
+						onDoubleClick={(e) => {
+							e.stopPropagation()
+							setDraft(file.name)
+							onStartRename()
+						}}
+						title="Adı değiştirmek için çift tıkla">
+						{file.name}
+					</p>
+				)}
+			</div>
+			<div className="flex flex-wrap gap-1 p-2">
+				<button
+					className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 border dark:hover:bg-slate-700/40"
+					onClick={onEnter}
+					style={{ color: c.text, borderColor: c.border }}
+					title="Dosyayı aç"
+					type="button">
+					<FolderClosedIcon className="size-3.5" />
+					Aç
+				</button>
+				{!isRenaming && (
+					<button
+						className="flex size-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 border border-slate-200 dark:text-slate-400 dark:hover:bg-slate-700 dark:border-slate-600"
+						onClick={() => {
+							setDraft(file.name)
+							onStartRename()
+						}}
+						title="Başlığı düzenle"
+						type="button">
+						<PencilIcon className="size-3.5" />
+					</button>
+				)}
+				<div className="relative">
+					<button
+						className="flex size-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 border border-slate-200 dark:text-slate-400 dark:hover:bg-slate-700 dark:border-slate-600"
+						onClick={() => setPickingColor((v) => !v)}
+						title="Rengi değiştir"
+						type="button">
+						<PaletteIcon className="size-3.5" />
+					</button>
+					{pickingColor && (
+						<ColorSwatchPicker current={file.color} onClose={() => setPickingColor(false)} onPick={onSetColor} />
+					)}
+				</div>
+				<button
+					className="flex size-7 items-center justify-center rounded-lg text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950"
+					onClick={onDelete}
+					title="Sil"
+					type="button">
+					<Trash2Icon className="size-3.5" />
+				</button>
+				{onTakeOut && (
+					<button
+						className="flex size-7 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 border border-slate-200 dark:text-slate-400 dark:hover:bg-slate-700 dark:border-slate-600"
+						onClick={onTakeOut}
+						title="Dosyadan dışarı çıkar"
+						type="button">
+						<FolderOutputIcon className="size-3.5" />
+					</button>
+				)}
+			</div>
+
+			<div
+				className="absolute -right-2.5 top-6 flex size-5 cursor-crosshair items-center justify-center rounded-full border-2 border-white hover:scale-125 transition-transform"
+				onMouseDown={(e) => {
+					e.stopPropagation()
+					onStartConnect(e, key)
+				}}
+				style={{ backgroundColor: c.border }}
+				title="Başka bir şeye bağlamak için buradan sürükleyin"
+			/>
+			{hasConnections && (
+				<button
+					className="absolute -right-3.5 top-1.5 flex size-3.5 items-center justify-center rounded-full border border-white bg-red-500 text-white hover:scale-125 transition-transform dark:border-slate-800"
+					onClick={(e) => {
+						e.stopPropagation()
+						onDisconnectAll()
+					}}
+					onMouseDown={(e) => e.stopPropagation()}
+					title="Bu düğümün tüm bağlantılarını kaldır"
+					type="button">
+					<XIcon className="size-2.5" />
+				</button>
+			)}
+		</div>
+	)
+}
+
+function CommentBox({
+	comment,
+	position,
+	selected,
+	isRenaming,
+	onStartMove,
+	onStartResize,
+	onDelete,
+	onStartRename,
+	onCommitRename,
+	onSetColor,
+}: {
+	comment: CanvasComment
+	position: { x: number; y: number }
+	selected: boolean
+	isRenaming: boolean
+	onStartMove: (e: React.MouseEvent, key: string) => void
+	onStartResize: (e: React.MouseEvent, key: string) => void
+	onDelete: () => void
+	onStartRename: () => void
+	onCommitRename: (name: string) => void
+	onSetColor: (color: ColorName) => void
+}) {
+	const key = commentKeyOf(comment.id)
+	const [draft, setDraft] = useState(comment.text)
+	const [pickingColor, setPickingColor] = useState(false)
+	const { theme } = useTheme()
+	const c = themedColor(comment.color, theme === "dark")
+	return (
+		<div
+			className={`toast-enter absolute rounded-xl border-2 select-none ${selected ? "ring-2 ring-indigo-400 dark:ring-indigo-500" : ""}`}
+			data-canvas-node-key={key}
+			style={{
+				left: position.x,
+				top: position.y,
+				width: comment.width,
+				height: comment.height,
+				borderColor: c.border,
+				backgroundColor: c.bg,
+			}}>
+			<div
+				className="flex cursor-grab items-center gap-1.5 rounded-t-lg px-2.5 py-1.5 active:cursor-grabbing"
+				onMouseDown={(e) => onStartMove(e, key)}
+				style={{ backgroundColor: c.border }}>
+				<StickyNoteIcon className="size-3.5 shrink-0" style={{ color: c.text }} />
+				{isRenaming ? (
+					<input
+						autoFocus
+						className="min-w-0 flex-1 rounded border border-white/60 bg-white/90 px-1 py-0.5 text-xs text-slate-900 focus:outline-none"
+						onBlur={() => onCommitRename(draft)}
+						onChange={(e) => setDraft(e.target.value)}
+						onKeyDown={(e) => {
+							if (e.key === "Enter") onCommitRename(draft)
+							if (e.key === "Escape") {
+								setDraft(comment.text)
+								onCommitRename(comment.text)
+							}
+						}}
+						onMouseDown={(e) => e.stopPropagation()}
+						value={draft}
+					/>
+				) : (
+					<p
+						className="min-w-0 flex-1 truncate text-xs font-medium"
+						onDoubleClick={(e) => {
+							e.stopPropagation()
+							setDraft(comment.text)
+							onStartRename()
+						}}
+						style={{ color: c.text }}
+						title="Yazıyı değiştirmek için çift tıkla">
+						{comment.text}
+					</p>
+				)}
+				{!isRenaming && (
+					<button
+						className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-white/40"
+						onClick={() => {
+							setDraft(comment.text)
+							onStartRename()
+						}}
+						onMouseDown={(e) => e.stopPropagation()}
+						title="Başlığı düzenle"
+						type="button">
+						<PencilIcon className="size-3" style={{ color: c.text }} />
+					</button>
+				)}
+				<div className="relative shrink-0">
+					<button
+						className="flex size-5 items-center justify-center rounded hover:bg-white/40"
+						onClick={() => setPickingColor((v) => !v)}
+						onMouseDown={(e) => e.stopPropagation()}
+						title="Rengi değiştir"
+						type="button">
+						<PaletteIcon className="size-3" style={{ color: c.text }} />
+					</button>
+					{pickingColor && (
+						<ColorSwatchPicker current={comment.color} onClose={() => setPickingColor(false)} onPick={onSetColor} />
+					)}
+				</div>
+				<button
+					className="flex size-5 shrink-0 items-center justify-center rounded hover:bg-white/40"
+					onClick={onDelete}
+					onMouseDown={(e) => e.stopPropagation()}
+					title="Sil"
+					type="button">
+					<XIcon className="size-3" style={{ color: c.text }} />
+				</button>
+			</div>
+
+			{/* Yeniden boyutlandirma tutamaci - saga/asagiya suruklenerek genislik/yukseklik ayarlanir. */}
+			<div
+				className="absolute bottom-0 right-0 size-4 cursor-nwse-resize"
+				onMouseDown={(e) => {
+					e.stopPropagation()
+					onStartResize(e, key)
+				}}
+				title="Boyutlandırmak için sürükleyin">
+				<div
+					className="absolute bottom-1 right-1 size-2 rounded-sm border-b-2 border-r-2"
+					style={{ borderColor: c.border }}
+				/>
+			</div>
+		</div>
+	)
+}
+
+function PortNode({
+	kind,
+	position,
+	selected,
+	externalRefs,
+	pickableProjects,
+	onStartMove,
+	onStartConnect,
+	onAddExternalRef,
+	onRemoveExternalRef,
+	hasConnections,
+	onDisconnectAll,
+}: {
+	kind: "entry" | "exit"
+	position: { x: number; y: number }
+	selected: boolean
+	// Bu uzayda GORUNMEYEN (baska bir uzaydaki) gercek projelere verilen
+	// referanslar - kullanicinin istegi uzerine: "dosyanin icine disaridan
+	// referans proje atabilelim". Cizgi yerine kucuk rozetler olarak gosterilir.
+	externalRefs: Project[]
+	pickableProjects: Project[]
+	onStartMove: (e: React.MouseEvent, key: string) => void
+	onStartConnect: (e: React.MouseEvent, key: string) => void
+	onAddExternalRef: (projectId: number) => void
+	onRemoveExternalRef: (projectId: number) => void
+	hasConnections: boolean
+	onDisconnectAll: () => void
+}) {
+	const key = kind === "entry" ? ENTRY_KEY : EXIT_KEY
+	const Icon = kind === "entry" ? LogInIcon : LogOutIcon
+	const [picking, setPicking] = useState(false)
+	return (
+		<div
+			className={`absolute rounded-xl border-2 border-dashed bg-slate-50 select-none cursor-grab active:cursor-grabbing dark:bg-slate-900/60 ${
+				selected
+					? "border-indigo-400 ring-2 ring-indigo-400 dark:border-indigo-500 dark:ring-indigo-500"
+					: "border-slate-300 dark:border-slate-600"
+			}`}
+			data-canvas-node-key={key}
+			onMouseDown={(e) => onStartMove(e, key)}
+			style={{ left: position.x, top: position.y, width: NODE_WIDTH }}>
+			<div className="flex items-center gap-2 px-3 py-2">
+				<Icon className="size-4 text-slate-500 shrink-0 dark:text-slate-400" />
+				<p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+					{kind === "entry" ? "Giriş" : "Çıkış"}
+				</p>
+			</div>
+			<p className="px-3 pb-1 text-[11px] text-slate-400 dark:text-slate-500">
+				{kind === "entry"
+					? "Dışarıdan gelen bağlantılar buraya bağlanır."
+					: "Dışarıya çıkan bağlantı buradan gider."}
+			</p>
+
+			{externalRefs.length > 0 && (
+				<div className="flex flex-col gap-1 px-3 pb-1.5">
+					{externalRefs.map((p) => (
+						<div
+							className="toast-enter flex items-center gap-1 rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300"
+							key={p.id}>
+							<Link2Icon className="size-3 shrink-0" />
+							<span className="min-w-0 flex-1 truncate">{p.name}</span>
+							<button
+								className="shrink-0 hover:text-red-600"
+								onClick={() => onRemoveExternalRef(p.id)}
+								onMouseDown={(e) => e.stopPropagation()}
+								title="Kaldır"
+								type="button">
+								<XIcon className="size-3" />
+							</button>
+						</div>
+					))}
+				</div>
+			)}
+
+			<div className="px-3 pb-2">
+				<div className="relative inline-block">
+					<button
+						className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-100 border border-slate-200 dark:text-slate-400 dark:hover:bg-slate-800 dark:border-slate-600"
+						onClick={() => setPicking((v) => !v)}
+						onMouseDown={(e) => e.stopPropagation()}
+						title="Dışarıdan referans proje ekle"
+						type="button">
+						<PlusIcon className="size-3" />
+						Referans Proje
+					</button>
+					{picking && (
+						<div
+							className="absolute z-40 mt-1 max-h-40 w-44 overflow-y-auto rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-800"
+							onMouseDown={(e) => e.stopPropagation()}>
+							{pickableProjects.length === 0 ? (
+								<p className="px-3 py-1.5 text-[11px] text-slate-400 dark:text-slate-500">Eklenecek proje yok.</p>
+							) : (
+								pickableProjects.map((p) => (
+									<button
+										className="block w-full truncate px-3 py-1.5 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700"
+										key={p.id}
+										onClick={() => {
+											onAddExternalRef(p.id)
+											setPicking(false)
+										}}
+										type="button">
+										{p.name}
+									</button>
+								))
+							)}
+						</div>
+					)}
+				</div>
+			</div>
+
+			<div
+				className="absolute -right-2.5 top-6 flex size-5 cursor-crosshair items-center justify-center rounded-full border-2 border-white bg-slate-400 hover:scale-125 transition-transform dark:bg-slate-500"
+				onMouseDown={(e) => {
+					e.stopPropagation()
+					onStartConnect(e, key)
+				}}
+				title="Bağlamak için buradan sürükleyin"
+			/>
+			{hasConnections && (
+				<button
+					className="absolute -right-3.5 top-1.5 flex size-3.5 items-center justify-center rounded-full border border-white bg-red-500 text-white hover:scale-125 transition-transform dark:border-slate-800"
+					onClick={(e) => {
+						e.stopPropagation()
+						onDisconnectAll()
+					}}
+					onMouseDown={(e) => e.stopPropagation()}
+					title="Bu düğümün tüm bağlantılarını kaldır"
+					type="button">
+					<XIcon className="size-2.5" />
+				</button>
+			)}
 		</div>
 	)
 }
@@ -1147,29 +1716,96 @@ function ProjectCanvas({
 	onRefresh: () => void
 }) {
 	const containerRef = useRef<HTMLDivElement>(null)
-	const [positions, setPositions] = useState<Record<number, { x: number; y: number }>>(() => {
-		// F5'te grid'e sifirlanmasin diye kart konumlari tarayicida saklaniyor -
-		// sadece bu bilgisayarda/tarayicida kalici, sunucuya yazilmiyor (yalnizca
-		// reference_projects gercek/paylasilan veri, konumlar salt UI rahatligi).
+
+	// "Dosya sistemi" prototipi (kullanicinin istegiyle) - şimdilik tamamen
+	// yerel/tarayici state'i, backend'e hic kaydedilmiyor. files/membership/
+	// links/positions hepsi tek bir localStorage blob'unda birlikte tutuluyor
+	// ki dosya olusturma gibi birden fazla alani ayni anda degistiren islemler
+	// atomik kalsin (ayri ayri useState'ler arasinda yarim-guncelleme riski olmasin).
+	const [canvasState, setCanvasState] = useState<CanvasPrototypeState>(() => {
+		try {
+			const raw = localStorage.getItem(CANVAS_STATE_KEY)
+			if (raw) {
+				const parsed = JSON.parse(raw)
+				// Eski (yorum/renk ozellikleri oncesi) kaydedilmis prototip state'i
+				// icin geriye-donuk uyumluluk - eksik alanlari tamamla, dosyalara
+				// varsayilan renk ata.
+				return {
+					files: (parsed.files ?? []).map((f: CanvasFile) => ({ ...f, color: f.color ?? DEFAULT_FILE_COLOR })),
+					comments: parsed.comments ?? [],
+					membership: parsed.membership ?? {},
+					links: parsed.links ?? [],
+					positions: parsed.positions ?? {},
+				}
+			}
+		} catch {
+			// devam - asagida bos/migrasyonlu bir baslangic durumuna dusulecek
+		}
+		// Eski (dosya sistemi oncesi) duz proje-konum haritasini bir kereye
+		// mahsus root uzaya tasi - kullanicinin mevcut yerlesimi kaybolmasin.
+		let rootPositions: Record<string, { x: number; y: number }> = {}
 		try {
 			const raw = localStorage.getItem(CANVAS_POSITIONS_KEY)
-			return raw ? JSON.parse(raw) : {}
+			if (raw) {
+				const old = JSON.parse(raw) as Record<string, { x: number; y: number }>
+				rootPositions = Object.fromEntries(Object.entries(old).map(([id, pos]) => [projectKey(Number(id)), pos]))
+			}
 		} catch {
-			return {}
+			// eski veri okunamadi - bos baslar
 		}
+		return { files: [], comments: [], membership: {}, links: [], positions: { [ROOT_SPACE]: rootPositions } }
 	})
+	useEffect(() => {
+		try {
+			localStorage.setItem(CANVAS_STATE_KEY, JSON.stringify(canvasState))
+		} catch {
+			// localStorage dolu/kapali olabilir - sessizce vazgec
+		}
+	}, [canvasState])
+	const { files, comments, membership, links, positions } = canvasState
+
+	// Navigasyon: [] = ana canvas (root). Her eleman bir dosya id'si - o dosyanin
+	// icine "girilmis" demek. Sonsuz ic-ice gecis buradan cikiyor: her dosya
+	// kendi bagimsiz "uzayina" (positions[fileKeyOf(id)]) sahip.
+	const [spaceStack, setSpaceStack] = useState<string[]>([])
+	const currentSpace = spaceStack.length === 0 ? ROOT_SPACE : fileKeyOf(spaceStack[spaceStack.length - 1])
+	const currentSpaceRef = useRef(currentSpace)
+	useEffect(() => {
+		currentSpaceRef.current = currentSpace
+	}, [currentSpace])
+	const spacePositions = positions[currentSpace] ?? {}
+
 	const dragState = useRef<
-		| { mode: "move" | "connect"; projectId: number; offsetX: number; offsetY: number }
+		| { mode: "move" | "connect"; key: string; offsetX: number; offsetY: number }
 		| { mode: "pan"; startClientX: number; startClientY: number; startOffsetX: number; startOffsetY: number }
+		| { mode: "marquee"; startX: number; startY: number }
+		| { mode: "resize"; key: string; startWidth: number; startHeight: number; startClientX: number; startClientY: number }
 		| null
 	>(null)
-	const [connectPreview, setConnectPreview] = useState<{ fromId: number; x: number; y: number } | null>(null)
+	const [connectPreview, setConnectPreview] = useState<{ fromKey: string; x: number; y: number } | null>(null)
 	const [isPanning, setIsPanning] = useState(false)
 	const [contextMenu, setContextMenu] = useState<{ x: number; y: number; clientX: number; clientY: number } | null>(
 		null,
 	)
 	const [newProjectAt, setNewProjectAt] = useState<{ x: number; y: number } | null>(null)
 	const [error, setError] = useState<string | undefined>(undefined)
+	// Sol-tik-tut-surukle ile secim dikdortgeni ("marquee") - birden fazla
+	// proje/dosya secip bir Dosya'ya gruplamak icin (kullanicinin istegi).
+	const [marquee, setMarquee] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
+	const marqueeRef = useRef(marquee)
+	useEffect(() => {
+		marqueeRef.current = marquee
+	}, [marquee])
+	const [selection, setSelection] = useState<Set<string>>(new Set())
+	// Marquee-secim bitince (kullanicinin istegi uzerine) dogrudan bir "Dosya
+	// Olustur" kutusu yerine, masaustunde sag-tik menusune benzer bir sekme
+	// aciliyor - o sekmede "Dosya Oluştur" ve "Yorum Ekle" secenekleri var.
+	const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number } | null>(null)
+	const [deletingFile, setDeletingFile] = useState<CanvasFile | null>(null)
+	// Az once olusturulan dosya/yorumun adi dogrudan kartin/kutunun UZERINDE
+	// duzenlenebilsin diye (kullanicinin istegi) - ayri bir isim kutusu yok.
+	const [renamingKey, setRenamingKey] = useState<string | null>(null)
+
 	// Native overflow-scroll kartlarin gercek boyutu kadar (kucuk) alanla sinirliydi
 	// - "sonsuz canvas" hissi icin bunun yerine icerigi transform: translate ile
 	// kaydiriyoruz, container'in kendisi hep ayni boyutta kaliyor.
@@ -1184,42 +1820,73 @@ function ProjectCanvas({
 		zoomRef.current = zoom
 	}, [zoom])
 
+	// Farkli bir uzaya gecince (dosyaya girmek/cikmak) o uzayin kendi
+	// yerlesimini gormek icin gorunumu ve secimi sifirla - onceki uzayin
+	// pan/zoom'u burada anlamsiz.
 	useEffect(() => {
-		try {
-			localStorage.setItem(CANVAS_POSITIONS_KEY, JSON.stringify(positions))
-		} catch {
-			// localStorage dolu/kapali olabilir - konum hatirlama sadece bir kolaylik, sessizce vazgec
-		}
-	}, [positions])
+		setViewOffset({ x: 0, y: 0 })
+		setZoom(1)
+		setSelection(new Set())
+		setSelectionMenu(null)
+		setRenamingKey(null)
+	}, [currentSpace])
 
-	// Ilk yerlesim: yeni (henuz konumu olmayan) projeler icin bos bir grid
-	// hucresi bul. Sadece "sirada bir sonraki hucre" degil, GERCEKTEN bos olani
-	// ariyoruz - kullanici kartlari elle tasidiktan sonra bile yeni eklenen bir
-	// proje eski bir kartin tam ustune dusmesin diye.
+	const visibleProjects = projects.filter((p) => (membership[projectKey(p.id)] ?? ROOT_SPACE) === currentSpace)
+	const visibleFiles = files.filter((f) => (membership[fileKeyOf(f.id)] ?? ROOT_SPACE) === currentSpace)
+	const visibleComments = comments.filter((c) => (membership[commentKeyOf(c.id)] ?? ROOT_SPACE) === currentSpace)
+	// Bir dugumun (yerel/prototip) baglantisi var mi - "tum baglantilari kaldir"
+	// rozetini gostermek icin.
+	const hasLocalConnections = (key: string) => links.some((l) => l.space === currentSpace && (l.from === key || l.to === key))
+
+	// Ilk yerlesim: mevcut uzayda henuz konumu olmayan proje/dosyalar icin bos
+	// bir grid hucresi bul. Sadece "sirada bir sonraki hucre" degil, GERCEKTEN
+	// bos olani ariyoruz - kullanici kartlari elle tasidiktan sonra bile yeni
+	// eklenen bir kart eski bir kartin tam ustune dusmesin diye.
 	useEffect(() => {
-		setPositions((prev) => {
-			const next = { ...prev }
+		setCanvasState((prev) => {
+			const spacePos = { ...(prev.positions[currentSpace] ?? {}) }
+			let changed = false
 			const isFree = (x: number, y: number) =>
-				!Object.values(next).some((pos) => Math.abs(pos.x - x) < NODE_WIDTH && Math.abs(pos.y - y) < 140)
-
-			for (const p of projects) {
-				if (next[p.id]) continue
+				!Object.values(spacePos).some((pos) => Math.abs(pos.x - x) < NODE_WIDTH && Math.abs(pos.y - y) < 140)
+			// Giris/cikis dugumleri visibleProjects/visibleFiles'ta yer almadigindan
+			// buradan sabit varsayilan konumlarla ayrica tohumlaniyor - aksi halde
+			// state'te hic konumlari olmaz (JSX'teki "?? {x,y}" yalnizca GORSEL bir
+			// yedek, state'e yazilmaz) ve onlara cizilen baglanti cizgileri
+			// "konum bulunamadi" diye hic render edilmez.
+			if (currentSpace !== ROOT_SPACE) {
+				if (!spacePos[ENTRY_KEY]) {
+					spacePos[ENTRY_KEY] = { x: 20, y: 200 }
+					changed = true
+				}
+				if (!spacePos[EXIT_KEY]) {
+					spacePos[EXIT_KEY] = { x: 20, y: 360 }
+					changed = true
+				}
+			}
+			const missingKeys = [
+				...visibleProjects.map((p) => projectKey(p.id)),
+				...visibleFiles.map((f) => fileKeyOf(f.id)),
+			].filter((key) => !spacePos[key])
+			if (missingKeys.length > 0) changed = true
+			if (!changed) return prev
+			for (const key of missingKeys) {
 				let placed = false
 				for (let row = 0; row < 100 && !placed; row++) {
 					for (let col = 0; col < 4; col++) {
 						const x = 40 + col * (NODE_WIDTH + 40)
 						const y = 40 + row * 180
 						if (isFree(x, y)) {
-							next[p.id] = { x, y }
+							spacePos[key] = { x, y }
 							placed = true
 							break
 						}
 					}
 				}
 			}
-			return next
+			return { ...prev, positions: { ...prev.positions, [currentSpace]: spacePos } }
 		})
-	}, [projects])
+		// eslint-disable-next-line react-hooks/exhaustive-deps
+	}, [projects, files, membership, currentSpace])
 
 	const getContainerPoint = (e: { clientX: number; clientY: number }) => {
 		const rect = containerRef.current?.getBoundingClientRect()
@@ -1231,40 +1898,63 @@ function ProjectCanvas({
 		}
 	}
 
-	const handleStartMove = (e: React.MouseEvent, projectId: number) => {
+	const handleStartMove = (e: React.MouseEvent, key: string) => {
 		e.preventDefault()
 		e.stopPropagation()
-		const pos = positions[projectId] ?? { x: 0, y: 0 }
+		const pos = spacePositions[key] ?? { x: 0, y: 0 }
 		const point = getContainerPoint(e)
-		dragState.current = { mode: "move", projectId, offsetX: point.x - pos.x, offsetY: point.y - pos.y }
+		dragState.current = { mode: "move", key, offsetX: point.x - pos.x, offsetY: point.y - pos.y }
 	}
 
-	const handleStartConnect = (e: React.MouseEvent, projectId: number) => {
+	const handleStartConnect = (e: React.MouseEvent, key: string) => {
 		e.preventDefault()
 		e.stopPropagation()
-		dragState.current = { mode: "connect", projectId, offsetX: 0, offsetY: 0 }
+		dragState.current = { mode: "connect", key, offsetX: 0, offsetY: 0 }
 		const point = getContainerPoint(e)
-		setConnectPreview({ fromId: projectId, x: point.x, y: point.y })
+		setConnectPreview({ fromKey: key, x: point.x, y: point.y })
+	}
+
+	const handleStartResize = (e: React.MouseEvent, key: string) => {
+		e.preventDefault()
+		e.stopPropagation()
+		const comment = comments.find((c) => commentKeyOf(c.id) === key)
+		if (!comment) return
+		dragState.current = {
+			mode: "resize",
+			key,
+			startWidth: comment.width,
+			startHeight: comment.height,
+			startClientX: e.clientX,
+			startClientY: e.clientY,
+		}
 	}
 
 	// Bos alana basip suruklenince (kart/baglanti noktasi degil - onlar kendi
-	// mousedown'larinda stopPropagation ile buraya ulasmiyor) canvas'in kendisini
-	// kaydiriyoruz - Figma/Miro tarzi "tut ve gezin". Sag tik (context menu) ile
-	// karistirmamak icin sadece sol tik (button 0) tetikler.
+	// mousedown'larinda stopPropagation ile buraya ulasmiyor): orta tikla
+	// canvas'in kendisini kaydiriyoruz (Figma/Miro tarzi "tut ve gezin"), sol
+	// tikla ise bir secim dikdortgeni ("marquee") baslatiyoruz - birden fazla
+	// proje/dosyayi secip bir Dosya'ya gruplamak icin. Sag tik zaten sag-tik
+	// menusu icin kullaniliyor.
 	const handleContainerMouseDown = (e: React.MouseEvent) => {
-		// Orta tik (button === 1) - sol tik baska bir amaca ayrilacak (bkz.
-		// kullanicidan gelecek sonraki not), sag tik zaten sag-tik menusu icin
-		// kullaniliyor. Tarayicinin orta-tik varsayilan davranisini (autoscroll
-		// ikonu) engellemek icin preventDefault sart.
-		if (e.button !== 1) return
-		e.preventDefault()
-		setContextMenu(null)
-		dragState.current = {
-			mode: "pan",
-			startClientX: e.clientX,
-			startClientY: e.clientY,
-			startOffsetX: viewOffsetRef.current.x,
-			startOffsetY: viewOffsetRef.current.y,
+		if (e.button === 1) {
+			// Tarayicinin orta-tik varsayilan davranisini (autoscroll ikonu)
+			// engellemek icin preventDefault sart.
+			e.preventDefault()
+			setContextMenu(null)
+			dragState.current = {
+				mode: "pan",
+				startClientX: e.clientX,
+				startClientY: e.clientY,
+				startOffsetX: viewOffsetRef.current.x,
+				startOffsetY: viewOffsetRef.current.y,
+			}
+			return
+		}
+		if (e.button === 0) {
+			setContextMenu(null)
+			const point = getContainerPoint(e)
+			dragState.current = { mode: "marquee", startX: point.x, startY: point.y }
+			setMarquee({ x1: point.x, y1: point.y, x2: point.x, y2: point.y })
 		}
 	}
 
@@ -1287,6 +1977,267 @@ function ProjectCanvas({
 			.catch((err) => setError(err instanceof Error ? err.message : "Bağlantı kaldırılamadı."))
 	}
 
+	// Secili ogeleri (proje ve/veya dosya) yeni bir Dosya'nin icine tasir -
+	// dosyanin kendisi mevcut uzaya, icindekiler ise dosyanin YENI (bos) kendi
+	// uzayina yerlesir. Isim sonradan kartin UZERINDE duzenlenir (bkz.
+	// renamingKey) - burada sabit bir varsayilanla olusturuluyor.
+	const handleCreateFile = () => {
+		const keys = [...selection]
+		if (keys.length === 0) return
+		const fileId = crypto.randomUUID()
+		const newFileKey = fileKeyOf(fileId)
+		const xs = keys.map((k) => spacePositions[k]?.x ?? 0)
+		const ys = keys.map((k) => spacePositions[k]?.y ?? 0)
+		const centroid = {
+			x: Math.round(xs.reduce((a, b) => a + b, 0) / xs.length / CANVAS_GRID_SIZE) * CANVAS_GRID_SIZE,
+			y: Math.round(ys.reduce((a, b) => a + b, 0) / ys.length / CANVAS_GRID_SIZE) * CANVAS_GRID_SIZE,
+		}
+		setCanvasState((prev) => {
+			const nextMembership = { ...prev.membership, [newFileKey]: currentSpace }
+			for (const key of keys) nextMembership[key] = newFileKey
+			return {
+				...prev,
+				files: [...prev.files, { id: fileId, name: "Yeni Dosya", color: DEFAULT_FILE_COLOR }],
+				membership: nextMembership,
+				positions: {
+					...prev.positions,
+					[currentSpace]: { ...(prev.positions[currentSpace] ?? {}), [newFileKey]: centroid },
+					[newFileKey]: Object.fromEntries(
+						keys.map((k, i) => [
+							k,
+							{ x: 40 + (i % 3) * (NODE_WIDTH + 40), y: 40 + Math.floor(i / 3) * 180 },
+						]),
+					),
+				},
+			}
+		})
+		setSelection(new Set())
+		setSelectionMenu(null)
+		setRenamingKey(newFileKey)
+	}
+
+	// Secili ogelerin etrafini saran, boyutlandirilabilir/renklendirilebilir bir
+	// yorum kutusu olusturur (Unreal Engine Blueprint'teki "Create Comment from
+	// Selection" gibi) - salt gorsel/organizasyonel, hicbir bagi/uyeligi degistirmez.
+	const handleCreateComment = () => {
+		const keys = [...selection]
+		if (keys.length === 0) return
+		const commentId = crypto.randomUUID()
+		const newKey = commentKeyOf(commentId)
+		const pad = 32
+		const xs = keys.map((k) => spacePositions[k]?.x ?? 0)
+		const ys = keys.map((k) => spacePositions[k]?.y ?? 0)
+		const left = Math.min(...xs) - pad
+		const top = Math.min(...ys) - pad - COMMENT_TITLE_HEIGHT
+		const right = Math.max(...xs) + NODE_WIDTH + pad
+		const bottom = Math.max(...ys) + NODE_APPROX_HEIGHT + pad
+		setCanvasState((prev) => ({
+			...prev,
+			comments: [
+				...prev.comments,
+				{
+					id: commentId,
+					text: "Yorum",
+					color: DEFAULT_COMMENT_COLOR,
+					width: Math.max(DEFAULT_COMMENT_WIDTH, right - left),
+					height: Math.max(DEFAULT_COMMENT_HEIGHT, bottom - top),
+				},
+			],
+			membership: { ...prev.membership, [newKey]: currentSpace },
+			positions: {
+				...prev.positions,
+				[currentSpace]: { ...(prev.positions[currentSpace] ?? {}), [newKey]: { x: left, y: top } },
+			},
+		}))
+		setSelection(new Set())
+		setSelectionMenu(null)
+		setRenamingKey(newKey)
+	}
+
+	const handleDeleteComment = (commentId: string) => {
+		const key = commentKeyOf(commentId)
+		setCanvasState((prev) => {
+			const nextPositions = { ...prev.positions }
+			if (nextPositions[currentSpace]) {
+				const spacePos = { ...nextPositions[currentSpace] }
+				delete spacePos[key]
+				nextPositions[currentSpace] = spacePos
+			}
+			const { [key]: _removed, ...nextMembership } = prev.membership
+			return {
+				...prev,
+				comments: prev.comments.filter((c) => c.id !== commentId),
+				membership: nextMembership,
+				positions: nextPositions,
+			}
+		})
+	}
+
+	// Dosya/yorum ortak: ad degistirme (kartin/kutunun uzerinde duzenlenir) ve
+	// renk degistirme.
+	const handleCommitRename = (key: string, name: string) => {
+		const trimmed = name.trim()
+		setCanvasState((prev) => {
+			if (key.startsWith("f")) {
+				const id = key.slice(1)
+				return { ...prev, files: prev.files.map((f) => (f.id === id ? { ...f, name: trimmed || f.name } : f)) }
+			}
+			if (key.startsWith("c")) {
+				const id = key.slice(1)
+				return { ...prev, comments: prev.comments.map((c) => (c.id === id ? { ...c, text: trimmed || c.text } : c)) }
+			}
+			return prev
+		})
+		setRenamingKey(null)
+	}
+
+	const handleSetColor = (key: string, color: ColorName) => {
+		setCanvasState((prev) => {
+			if (key.startsWith("f")) {
+				const id = key.slice(1)
+				return { ...prev, files: prev.files.map((f) => (f.id === id ? { ...f, color } : f)) }
+			}
+			if (key.startsWith("c")) {
+				const id = key.slice(1)
+				return { ...prev, comments: prev.comments.map((c) => (c.id === id ? { ...c, color } : c)) }
+			}
+			return prev
+		})
+	}
+
+	// Giris/cikis modulune, bu uzayda hic gorunmeyen (baska bir uzaydaki)
+	// gercek bir projeyi "disaridan referans" olarak ekler/kaldirir - kullanicinin
+	// istegi: "dosyanin icine disaridan referans proje atabilelim".
+	const handleAddExternalRef = (portKey: string, projectId: number) => {
+		setCanvasState((prev) => {
+			const to = externalKeyOf(projectId)
+			const exists = prev.links.some((l) => l.space === currentSpace && l.from === portKey && l.to === to)
+			if (exists) return prev
+			return { ...prev, links: [...prev.links, { id: crypto.randomUUID(), space: currentSpace, from: portKey, to }] }
+		})
+	}
+
+	const handleRemoveExternalRef = (portKey: string, projectId: number) => {
+		const to = externalKeyOf(projectId)
+		setCanvasState((prev) => ({
+			...prev,
+			links: prev.links.filter((l) => !(l.space === currentSpace && l.from === portKey && l.to === to)),
+		}))
+	}
+
+	// Bir dugumu, icinde bulundugu Dosya'nin disina, bir UST uzaya tasir
+	// (kullanicinin istegi: "dosya icerisindeki projeyi disari cikarma").
+	// Root'tayken hic cagrilmaz (butonun kendisi o zaman gorunmuyor).
+	const handleTakeOut = (key: string) => {
+		if (currentSpace === ROOT_SPACE) return
+		const parentSpace = spaceStack.length <= 1 ? ROOT_SPACE : fileKeyOf(spaceStack[spaceStack.length - 2])
+		setCanvasState((prev) => {
+			const filePos = prev.positions[parentSpace]?.[currentSpace] ?? { x: 40, y: 40 }
+			return {
+				...prev,
+				membership: { ...prev.membership, [key]: parentSpace },
+				positions: {
+					...prev.positions,
+					[parentSpace]: {
+						...(prev.positions[parentSpace] ?? {}),
+						[key]: { x: filePos.x + NODE_WIDTH + 40, y: filePos.y },
+					},
+				},
+			}
+		})
+	}
+
+	// Tek bir baglantiyi (kablonun ustune tiklayinca) kaldirir.
+	const handleDeleteRealReference = (fromId: number, toId: number) => {
+		setError(undefined)
+		api
+			.removeProjectReference(fromId, toId, token)
+			.then(onRefresh)
+			.catch((err) => setError(err instanceof Error ? err.message : "Bağlantı kaldırılamadı."))
+	}
+
+	const handleDeleteLocalLink = (linkId: string) => {
+		setCanvasState((prev) => ({ ...prev, links: prev.links.filter((l) => l.id !== linkId) }))
+	}
+
+	// Bir dugumun (bagli oldugu daireye/tutamaca basinca cikan kirmizi X) TUM
+	// baglantilarini birden kaldirir - "kablonun ustune tiklayinca sadece o
+	// baglanti silinsin, X'e basinca hepsi silinsin" (kullanicinin istegi).
+	// Gercek (backend) referanslar icin sadece bu dugumun kendi CIKAN
+	// referanslari kapsaniyor (owned-side semantigi mevcut tekil kaldirmayla
+	// ayni); yerel/prototip baglantilar icin hem giris hem cikis yonu.
+	const handleDisconnectAllFrom = (key: string) => {
+		if (key.startsWith("p")) {
+			const id = Number(key.slice(1))
+			const proj = projects.find((p) => p.id === id)
+			if (proj && proj.reference_projects.length > 0) {
+				setError(undefined)
+				Promise.all(proj.reference_projects.map((ref) => api.removeProjectReference(id, ref.id, token)))
+					.then(onRefresh)
+					.catch((err) => setError(err instanceof Error ? err.message : "Bağlantılar kaldırılamadı."))
+			}
+		}
+		setCanvasState((prev) => ({
+			...prev,
+			links: prev.links.filter((l) => !(l.space === currentSpace && (l.from === key || l.to === key))),
+		}))
+	}
+
+	// Dosyayi (ve icindeki alt-dosyalari/yorumlarini) siler. Gercek projeler asla
+	// silinmez - silinen dosyanin bulundugu uste tasinirlar (prototip verisi
+	// kaybolur, gercek backend verisi hicbir zaman yok edilmez).
+	const handleDeleteFile = (fileId: string) => {
+		const deletedKey = fileKeyOf(fileId)
+		setCanvasState((prev) => {
+			const parentSpace = prev.membership[deletedKey] ?? ROOT_SPACE
+			const toDeleteSpaces = new Set<string>([deletedKey])
+			let changed = true
+			while (changed) {
+				changed = false
+				for (const [key, parent] of Object.entries(prev.membership)) {
+					if (key.startsWith("f") && toDeleteSpaces.has(parent) && !toDeleteSpaces.has(key)) {
+						toDeleteSpaces.add(key)
+						changed = true
+					}
+				}
+			}
+			// toDeleteSpaces: silinen dosya + tum alt-dosyalari (birer "uzay" olarak).
+			// toDeleteNodes: bunlarin KENDI dugum-anahtarlari + icindeki yorumlar
+			// (yorumlar prototip-yerel oldugundan projeler gibi yukari tasinmiyor,
+			// dogrudan siliniyor).
+			const toDeleteNodes = new Set(toDeleteSpaces)
+			for (const c of prev.comments) {
+				const commentKey = commentKeyOf(c.id)
+				if (toDeleteSpaces.has(prev.membership[commentKey] ?? ROOT_SPACE)) toDeleteNodes.add(commentKey)
+			}
+			const nextMembership: Record<string, string> = {}
+			for (const [key, parent] of Object.entries(prev.membership)) {
+				if (toDeleteNodes.has(key)) continue
+				nextMembership[key] = toDeleteSpaces.has(parent) ? parentSpace : parent
+			}
+			const nextPositions = { ...prev.positions }
+			for (const key of toDeleteSpaces) delete nextPositions[key]
+			if (nextPositions[parentSpace]) {
+				const spacePos = { ...nextPositions[parentSpace] }
+				delete spacePos[deletedKey]
+				nextPositions[parentSpace] = spacePos
+			}
+			return {
+				files: prev.files.filter((f) => !toDeleteSpaces.has(fileKeyOf(f.id))),
+				comments: prev.comments.filter((c) => !toDeleteNodes.has(commentKeyOf(c.id))),
+				membership: nextMembership,
+				links: prev.links.filter(
+					(l) => !toDeleteSpaces.has(l.space) && !toDeleteNodes.has(l.from) && !toDeleteNodes.has(l.to),
+				),
+				positions: nextPositions,
+			}
+		})
+		setSpaceStack((prev) => {
+			const idx = prev.findIndex((id) => fileKeyOf(id) === deletedKey || `f${id}` === deletedKey)
+			return idx === -1 ? prev : prev.slice(0, idx)
+		})
+	}
+
 	useEffect(() => {
 		const handleMouseMove = (e: MouseEvent) => {
 			const drag = dragState.current
@@ -1300,31 +2251,116 @@ function ProjectCanvas({
 				return
 			}
 			const point = getContainerPoint(e)
+			if (drag.mode === "marquee") {
+				setMarquee((prev) => (prev ? { ...prev, x2: point.x, y2: point.y } : prev))
+				return
+			}
+			if (drag.mode === "resize") {
+				const z = zoomRef.current
+				const id = drag.key.slice(1)
+				const width = Math.max(180, drag.startWidth + (e.clientX - drag.startClientX) / z)
+				const height = Math.max(100, drag.startHeight + (e.clientY - drag.startClientY) / z)
+				setCanvasState((prev) => ({
+					...prev,
+					comments: prev.comments.map((c) => (c.id === id ? { ...c, width, height } : c)),
+				}))
+				return
+			}
 			if (drag.mode === "move") {
-				const { projectId, offsetX, offsetY } = drag
-				setPositions((prev) => ({ ...prev, [projectId]: { x: point.x - offsetX, y: point.y - offsetY } }))
+				const { key, offsetX, offsetY } = drag
+				const space = currentSpaceRef.current
+				setCanvasState((prev) => ({
+					...prev,
+					positions: {
+						...prev.positions,
+						[space]: { ...(prev.positions[space] ?? {}), [key]: { x: point.x - offsetX, y: point.y - offsetY } },
+					},
+				}))
 			} else {
-				setConnectPreview({ fromId: drag.projectId, x: point.x, y: point.y })
+				setConnectPreview({ fromKey: drag.key, x: point.x, y: point.y })
 			}
 		}
 
 		const handleMouseUp = (e: MouseEvent) => {
-			if (dragState.current?.mode === "connect") {
-				const fromId = dragState.current.projectId
+			const drag = dragState.current
+			if (drag?.mode === "connect") {
+				const fromKey = drag.key
 				const el = document.elementFromPoint(e.clientX, e.clientY)
-				const targetEl = el?.closest("[data-project-node-id]") as HTMLElement | null
-				const targetId = targetEl ? Number(targetEl.dataset.projectNodeId) : null
-				if (targetId && targetId !== fromId) {
-					setError(undefined)
-					api
-						.addProjectReference(fromId, targetId, token)
-						.then(onRefresh)
-						.catch((err) => setError(err instanceof Error ? err.message : "Bağlanamadı."))
+				const targetEl = el?.closest("[data-canvas-node-key]") as HTMLElement | null
+				const targetKey = targetEl?.dataset.canvasNodeKey ?? null
+				if (targetKey && targetKey !== fromKey) {
+					if (fromKey.startsWith("p") && targetKey.startsWith("p")) {
+						const fromId = Number(fromKey.slice(1))
+						const targetId = Number(targetKey.slice(1))
+						setError(undefined)
+						api
+							.addProjectReference(fromId, targetId, token)
+							.then(onRefresh)
+							.catch((err) => setError(err instanceof Error ? err.message : "Bağlanamadı."))
+					} else {
+						// Dosya/giris/cikis dugumlerini iceren baglantilar henuz salt
+						// gorsel - gercek bir RAG referansi olusturmuyor (bkz. kullanicinin
+						// "simdilik sadece gorsel" karari).
+						const space = currentSpaceRef.current
+						setCanvasState((prev) => {
+							const exists = prev.links.some(
+								(l) =>
+									l.space === space &&
+									((l.from === fromKey && l.to === targetKey) || (l.from === targetKey && l.to === fromKey)),
+							)
+							if (exists) return prev
+							return { ...prev, links: [...prev.links, { id: crypto.randomUUID(), space, from: fromKey, to: targetKey }] }
+						})
+					}
+				}
+			}
+			if (drag?.mode === "marquee") {
+				const rect = marqueeRef.current
+				const container = containerRef.current
+				// Gercek bir surukleme olmadan (duz bir tiklama - orn. bir yorum
+				// kutusunun bos alanina tiklamak) marquee'yi bir "secim" SAYMIYORUZ -
+				// aksi halde tek tikla, altinda hicbir surukleme olmadan, buyuk bir
+				// yorum kutusunun ustune tiklamak bile onu "sectim" sanip sekmeyi
+				// acardi (kullanicinin bildirdigi sorun). Boyle bir "tiklama"
+				// durumunda da normal "bos yere tikla, secimi temizle" davranisi
+				// korunuyor - sadece hit-test/sekme acma atlaniyor.
+				const dragDistance = rect ? Math.max(Math.abs(rect.x2 - rect.x1), Math.abs(rect.y2 - rect.y1)) : 0
+				if (rect && container && dragDistance >= 4) {
+					const x1 = Math.min(rect.x1, rect.x2)
+					const x2 = Math.max(rect.x1, rect.x2)
+					const y1 = Math.min(rect.y1, rect.y2)
+					const y2 = Math.max(rect.y1, rect.y2)
+					const z = zoomRef.current
+					const hits = new Set<string>()
+					// Kartlarin GERCEK ekrandaki boyutunu olcuyoruz (sabit bir yukseklik
+					// TAHMINI degil) - referansli projeler, yeniden boyutlandirilmis
+					// yorum kutulari vb. cok farkli yukseklikte olabiliyor; sabit bir
+					// tahminle bazi kartlar "bazen" secime girmiyordu (kullanicinin
+					// bildirdigi sorun) - simdi her dugumun kendi data-canvas-node-key
+					// elementinden getBoundingClientRect ile GERCEK kutusu aliniyor.
+					container.querySelectorAll<HTMLElement>("[data-canvas-node-key]").forEach((el) => {
+						const key = el.dataset.canvasNodeKey
+						if (!key || key === ENTRY_KEY || key === EXIT_KEY) return
+						const domRect = el.getBoundingClientRect()
+						const topLeft = getContainerPoint({ clientX: domRect.left, clientY: domRect.top })
+						const w = domRect.width / z
+						const h = domRect.height / z
+						if (topLeft.x < x2 && topLeft.x + w > x1 && topLeft.y < y2 && topLeft.y + h > y1) hits.add(key)
+					})
+					setSelection(hits)
+					// Kullanicinin istegi: secim bitince dogrudan bir "Dosya Oluştur"
+					// kutusu degil, masaustu sag-tik menusune benzer bir sekme cikiyor.
+					const point = getContainerPoint(e)
+					setSelectionMenu(hits.size > 0 ? { x: point.x, y: point.y } : null)
+				} else {
+					setSelection(new Set())
+					setSelectionMenu(null)
 				}
 			}
 			dragState.current = null
 			setIsPanning(false)
 			setConnectPreview(null)
+			setMarquee(null)
 		}
 
 		window.addEventListener("mousemove", handleMouseMove)
@@ -1336,13 +2372,16 @@ function ProjectCanvas({
 		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [token, onRefresh, isPanning])
 
-	// Baska bir yere tiklayinca sag-tik menusunu kapat.
+	// Baska bir yere tiklayinca sag-tik menusunu/secim sekmesini kapat.
 	useEffect(() => {
-		if (!contextMenu) return
-		const close = () => setContextMenu(null)
+		if (!contextMenu && !selectionMenu) return
+		const close = () => {
+			setContextMenu(null)
+			setSelectionMenu(null)
+		}
 		window.addEventListener("mousedown", close)
 		return () => window.removeEventListener("mousedown", close)
-	}, [contextMenu])
+	}, [contextMenu, selectionMenu])
 
 	// Tekerlek/trackpad ile yakinlastirma - imlecin altindaki icerik noktasi
 	// zoom degisirken ekranda sabit kalsin diye (Figma/Miro tarzi) once o noktanin
@@ -1372,7 +2411,35 @@ function ProjectCanvas({
 	return (
 		<div>
 			{error && <p className="text-sm text-red-600 dark:text-red-400 mb-2">{error}</p>}
-			<div className="flex justify-end mb-2">
+
+			<div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+				<div className="flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+					<button
+						className={`flex items-center gap-1 rounded px-1.5 py-1 hover:bg-slate-100 dark:hover:bg-slate-800 ${
+							spaceStack.length === 0 ? "font-medium text-slate-700 dark:text-slate-200" : ""
+						}`}
+						onClick={() => setSpaceStack([])}
+						type="button">
+						<HomeIcon className="size-3.5" />
+						Ana Canvas
+					</button>
+					{spaceStack.map((fid, i) => {
+						const f = files.find((x) => x.id === fid)
+						return (
+							<span className="flex items-center gap-1" key={fid}>
+								<ChevronRightIcon className="size-3" />
+								<button
+									className={`rounded px-1.5 py-1 hover:bg-slate-100 dark:hover:bg-slate-800 ${
+										i === spaceStack.length - 1 ? "font-medium text-slate-700 dark:text-slate-200" : ""
+									}`}
+									onClick={() => setSpaceStack(spaceStack.slice(0, i + 1))}
+									type="button">
+									{f?.name ?? "?"}
+								</button>
+							</span>
+						)
+					})}
+				</div>
 				<button
 					className="flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-100 border border-slate-200 dark:text-slate-300 dark:hover:bg-slate-700 dark:border-slate-600"
 					onClick={handleResetView}
@@ -1382,9 +2449,10 @@ function ProjectCanvas({
 					Başa Dön
 				</button>
 			</div>
+
 			<div
 				className={`scrollbar-hidden relative h-[600px] w-full overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-slate-700 dark:bg-slate-900/40 ${
-					isPanning ? "cursor-grabbing" : "cursor-grab"
+					isPanning ? "cursor-grabbing" : ""
 				}`}
 				onContextMenu={handleContainerContextMenu}
 				onMouseDown={handleContainerMouseDown}
@@ -1402,30 +2470,87 @@ function ProjectCanvas({
 							<marker id="canvas-arrow" markerHeight="8" markerWidth="8" orient="auto" refX="7" refY="4">
 								<path d="M0,0 L8,4 L0,8 z" fill="#6366f1" />
 							</marker>
+							<marker id="canvas-arrow-muted" markerHeight="8" markerWidth="8" orient="auto" refX="7" refY="4">
+								<path d="M0,0 L8,4 L0,8 z" fill="#94a3b8" />
+							</marker>
 						</defs>
-						{projects.flatMap((p) => {
-							const from = positions[p.id]
+						{/* Gercek (backend'e kayitli) referans-proje baglantilari - sadece
+						    iki uc da bu uzayda gorunurse cizilir. Kablonun UZERINE
+						    tiklayinca (kullanicinin istegi) sadece o baglanti kaldirilir -
+						    bunun icin gorunmez, kalin bir "hit-area" cizgisi de ekliyoruz,
+						    ince gorsel cizgi tek basina tiklamak icin cok dar. */}
+						{visibleProjects.flatMap((p) => {
+							const from = spacePositions[projectKey(p.id)]
 							if (!from) return []
-							return p.reference_projects.map((ref) => {
-								const to = positions[ref.id]
-								if (!to) return null
-								return (
-									<line
-										key={`${p.id}-${ref.id}`}
-										markerEnd="url(#canvas-arrow)"
-										stroke="#6366f1"
-										strokeWidth={2}
-										x1={from.x + NODE_WIDTH}
-										x2={to.x}
-										y1={from.y + CONNECTOR_DOT_Y}
-										y2={to.y + CONNECTOR_DOT_Y}
-									/>
-								)
-							})
+							return p.reference_projects
+								.filter((ref) => visibleProjects.some((vp) => vp.id === ref.id))
+								.map((ref) => {
+									const to = spacePositions[projectKey(ref.id)]
+									if (!to) return null
+									const coords = {
+										x1: from.x + NODE_WIDTH,
+										x2: to.x,
+										y1: from.y + CONNECTOR_DOT_Y,
+										y2: to.y + CONNECTOR_DOT_Y,
+									}
+									return (
+										<g className="group" key={`ref-${p.id}-${ref.id}`}>
+											<line
+												className="pointer-events-auto cursor-pointer"
+												onClick={() => handleDeleteRealReference(p.id, ref.id)}
+												stroke="transparent"
+												strokeWidth={14}
+												{...coords}
+											/>
+											<line
+												className="pointer-events-none transition-colors group-hover:stroke-red-500"
+												markerEnd="url(#canvas-arrow)"
+												stroke="#6366f1"
+												strokeWidth={2}
+												{...coords}
+											/>
+										</g>
+									)
+								})
 						})}
+						{/* Dosya/giris/cikis dugumlerini iceren, henuz salt gorsel
+						    (prototip) baglantilar - gri kesikli cizgiyle ayirt ediliyor.
+						    Ayni "kabloya tikla, sil" davranisi burada da geciyor. */}
+						{links
+							.filter((l) => l.space === currentSpace)
+							.map((l) => {
+								const from = spacePositions[l.from]
+								const to = spacePositions[l.to]
+								if (!from || !to) return null
+								const coords = {
+									x1: from.x + NODE_WIDTH,
+									x2: to.x,
+									y1: from.y + CONNECTOR_DOT_Y,
+									y2: to.y + CONNECTOR_DOT_Y,
+								}
+								return (
+									<g className="group" key={l.id}>
+										<line
+											className="pointer-events-auto cursor-pointer"
+											onClick={() => handleDeleteLocalLink(l.id)}
+											stroke="transparent"
+											strokeWidth={14}
+											{...coords}
+										/>
+										<line
+											className="pointer-events-none transition-colors group-hover:stroke-red-500"
+											markerEnd="url(#canvas-arrow-muted)"
+											stroke="#94a3b8"
+											strokeDasharray="5 3"
+											strokeWidth={2}
+											{...coords}
+										/>
+									</g>
+								)
+							})}
 						{connectPreview &&
 							(() => {
-								const from = positions[connectPreview.fromId]
+								const from = spacePositions[connectPreview.fromKey]
 								if (!from) return null
 								return (
 									<line
@@ -1441,21 +2566,102 @@ function ProjectCanvas({
 							})()}
 					</svg>
 
-					{projects.map((p) => (
+					{visibleComments.map((c) => (
+						<CommentBox
+							comment={c}
+							isRenaming={renamingKey === commentKeyOf(c.id)}
+							key={c.id}
+							onCommitRename={(name) => handleCommitRename(commentKeyOf(c.id), name)}
+							onDelete={() => handleDeleteComment(c.id)}
+							onSetColor={(color) => handleSetColor(commentKeyOf(c.id), color)}
+							onStartMove={handleStartMove}
+							onStartRename={() => setRenamingKey(commentKeyOf(c.id))}
+							onStartResize={handleStartResize}
+							position={spacePositions[commentKeyOf(c.id)] ?? { x: 20, y: 20 }}
+							selected={selection.has(commentKeyOf(c.id))}
+						/>
+					))}
+
+					{currentSpace !== ROOT_SPACE &&
+						(["entry", "exit"] as const).map((kind) => {
+							const portKey = kind === "entry" ? ENTRY_KEY : EXIT_KEY
+							const externalIds = links
+								.filter((l) => l.space === currentSpace && l.from === portKey && l.to.startsWith("ext:p"))
+								.map((l) => Number(l.to.slice(5)))
+							const externalRefs = projects.filter((p) => externalIds.includes(p.id))
+							// Zaten bu uzayin DOGRUDAN uyesi olan (visibleProjects) bir
+							// proje "disaridan referans" olarak ayrica eklenemez - anlamsiz.
+							const visibleIds = new Set(visibleProjects.map((p) => p.id))
+							const pickableProjects = projects.filter((p) => !externalIds.includes(p.id) && !visibleIds.has(p.id))
+							return (
+								<PortNode
+									externalRefs={externalRefs}
+									hasConnections={hasLocalConnections(portKey)}
+									key={kind}
+									kind={kind}
+									onAddExternalRef={(projectId) => handleAddExternalRef(portKey, projectId)}
+									onDisconnectAll={() => handleDisconnectAllFrom(portKey)}
+									onRemoveExternalRef={(projectId) => handleRemoveExternalRef(portKey, projectId)}
+									onStartConnect={handleStartConnect}
+									onStartMove={handleStartMove}
+									pickableProjects={pickableProjects}
+									position={spacePositions[portKey] ?? { x: 20, y: kind === "entry" ? 200 : 360 }}
+									selected={selection.has(portKey)}
+								/>
+							)
+						})}
+
+					{visibleFiles.map((f) => (
+						<FileNode
+							file={f}
+							hasConnections={hasLocalConnections(fileKeyOf(f.id))}
+							isRenaming={renamingKey === fileKeyOf(f.id)}
+							key={f.id}
+							onCommitRename={(name) => handleCommitRename(fileKeyOf(f.id), name)}
+							onDelete={() => setDeletingFile(f)}
+							onDisconnectAll={() => handleDisconnectAllFrom(fileKeyOf(f.id))}
+							onEnter={() => setSpaceStack((prev) => [...prev, f.id])}
+							onSetColor={(color) => handleSetColor(fileKeyOf(f.id), color)}
+							onStartConnect={handleStartConnect}
+							onStartMove={handleStartMove}
+							onStartRename={() => setRenamingKey(fileKeyOf(f.id))}
+							onTakeOut={currentSpace !== ROOT_SPACE ? () => handleTakeOut(fileKeyOf(f.id)) : undefined}
+							position={spacePositions[fileKeyOf(f.id)] ?? { x: 20, y: 20 }}
+							selected={selection.has(fileKeyOf(f.id))}
+						/>
+					))}
+
+					{visibleProjects.map((p) => (
 						<ProjectNode
+							hasConnections={p.reference_projects.length > 0 || hasLocalConnections(projectKey(p.id))}
 							key={p.id}
 							onAddMember={() => onAddMember(p)}
 							onDelete={() => onDelete(p)}
 							onDisconnect={(refId) => handleDisconnect(p.id, refId)}
+							onDisconnectAll={() => handleDisconnectAllFrom(projectKey(p.id))}
 							onFileAccess={() => onFileAccess(p)}
 							onStartConnect={handleStartConnect}
 							onStartMove={handleStartMove}
+							onTakeOut={currentSpace !== ROOT_SPACE ? () => handleTakeOut(projectKey(p.id)) : undefined}
 							onViewChunks={() => onViewChunks(p)}
-							position={positions[p.id] ?? { x: 20, y: 20 }}
+							position={spacePositions[projectKey(p.id)] ?? { x: 20, y: 20 }}
 							project={p}
+							selected={selection.has(projectKey(p.id))}
 							token={token}
 						/>
 					))}
+
+					{marquee && (
+						<div
+							className="absolute z-20 border border-indigo-500 bg-indigo-500/10"
+							style={{
+								left: Math.min(marquee.x1, marquee.x2),
+								top: Math.min(marquee.y1, marquee.y2),
+								width: Math.abs(marquee.x2 - marquee.x1),
+								height: Math.abs(marquee.y2 - marquee.y1),
+							}}
+						/>
+					)}
 
 					{contextMenu && (
 						<div
@@ -1474,12 +2680,39 @@ function ProjectCanvas({
 							</button>
 						</div>
 					)}
+
+					{/* Kullanicinin istegi: marquee-secim bitince masaustu sag-tik menusune
+					    benzer bir sekme aciliyor, dogrudan "Dosya Oluştur" kutusu degil. */}
+					{selectionMenu && (
+						<div
+							className="absolute z-30 w-48 rounded-lg border border-slate-200 bg-white py-1 shadow-lg dark:border-slate-700 dark:bg-slate-800 dark:ring-1 dark:ring-slate-700"
+							onMouseDown={(e) => e.stopPropagation()}
+							style={{ left: selectionMenu.x, top: selectionMenu.y }}>
+							<p className="px-3 py-1 text-[11px] text-slate-400 dark:text-slate-500">{selection.size} öğe seçili</p>
+							<button
+								className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700"
+								onClick={handleCreateFile}
+								type="button">
+								<FolderClosedIcon className="size-3.5" />
+								Dosya Oluştur
+							</button>
+							<button
+								className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700"
+								onClick={handleCreateComment}
+								type="button">
+								<StickyNoteIcon className="size-3.5" />
+								Yorum Ekle
+							</button>
+						</div>
+					)}
 				</div>
 			</div>
 			<p className="text-xs text-slate-400 mt-2 dark:text-slate-500">
-				Bos bir alani tutup surukleyerek gezinin, tekerlekle yakinlastirip uzaklastirin. Bir kartin sag kenarindaki mavi
-				noktadan baska bir karta surukleyerek referans iliskisi kurun. Bos alana sag tiklayarak o noktada
-				yeni proje olusturabilirsiniz.
+				Bos bir alani sol tikla tutup surukleyerek birden fazla ogeyi secin, cikan sekmeden Dosya ya da Yorum
+				olusturun (adini/rengini kartin uzerinden degistirebilirsiniz). Orta tikla tutup surukleyerek gezinin,
+				tekerlekle yakinlastirip uzaklastirin. Bir kartin sag kenarindaki noktadan baska bir karta surukleyerek
+				baglanti kurun; bir dosyanin icindeyken Giris/Cikis modullerinden disaridaki bir projeyi de referans
+				olarak ekleyebilirsiniz. Bos alana sag tiklayarak o noktada yeni proje olusturabilirsiniz.
 			</p>
 
 			{newProjectAt && (
@@ -1487,10 +2720,30 @@ function ProjectCanvas({
 					existingProjects={existingProjects}
 					onClose={() => setNewProjectAt(null)}
 					onCreated={(p) => {
-						setPositions((prev) => ({ ...prev, [p.id]: newProjectAt }))
+						const key = projectKey(p.id)
+						setCanvasState((prev) => ({
+							...prev,
+							membership: { ...prev.membership, [key]: currentSpace },
+							positions: {
+								...prev.positions,
+								[currentSpace]: { ...(prev.positions[currentSpace] ?? {}), [key]: newProjectAt },
+							},
+						}))
 						setNewProjectAt(null)
 						onRefresh()
 					}}
+				/>
+			)}
+
+			{deletingFile && (
+				<ConfirmModal
+					message={`"${deletingFile.name}" dosyası silinecek. İçindeki alt dosyalar da silinir; içindeki gerçek projeler bir üst seviyeye taşınır (kendileri silinmez).`}
+					onClose={() => setDeletingFile(null)}
+					onConfirm={() => {
+						handleDeleteFile(deletingFile.id)
+						setDeletingFile(null)
+					}}
+					title="Dosyayı Sil"
 				/>
 			)}
 		</div>
