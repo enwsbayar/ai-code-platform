@@ -138,6 +138,44 @@ Ders: bu proje henuz tek-makine varsayimiyla yazilmis, ikinci bir makineye
 tasindiginda hicbir "calisir durumda" varsayimi yapma - Docker/venv/DB
 sema/embed-config hepsi ayri ayri dogrulanmali.
 
+## Canvas "dosya sistemi" prototipi (frontend-only)
+
+Kullanicinin istegiyle Canvas'a eklendi - **tamamen tarayici-yerel, backend'e
+hic kaydedilmiyor** (bilincli karar: once etkilesim modeli oturana kadar
+prototip, sonra istenirse kalicilastirilir). Tum state tek bir localStorage
+blob'unda (`cline_canvas_prototype`, `ManagerDashboard.tsx` icindeki
+`CanvasPrototypeState`): dosyalar (`CanvasFile`), yorum kutulari
+(`CanvasComment`), "membership" (hangi dugum hangi uzayda), "positions"
+(uzay -> dugum -> konum) ve "links" (dosya/giris-cikis dugumlerini iceren,
+salt gorsel baglantilar - gercek `project_references`'tan ayri).
+
+- **Dugum-anahtari (node key) sistemi**: `p<id>` gercek proje, `f<id>`
+  prototip dosya, `c<id>` yorum kutusu, `__entry__`/`__exit__` bir dosyanin
+  icine girildiginde beliren sabit giris/cikis dugumleri. Surukleme/baglanti
+  kodu hepsini ayni sekilde ele aliyor (`data-canvas-node-key` attribute'u).
+- **Sonsuz ic-ice gecis**: her dosyanin kendi bagimsiz "uzayi" var
+  (`positions[fileKeyOf(id)]`), dosya icine dosya konabiliyor.
+- Sol-tik-surukle = marquee-secim (en az ~4px gercek hareket sarti var -
+  aksi halde buyuk bir yorum kutusuna DUZ TIKLAMAK bile "sectim" sanilip
+  sekme aciyordu, canli testte yakalandi). Orta-tik-surukle = pan. Tekerlek =
+  zoom (imlecin altindaki nokta sabit kalacak sekilde).
+- Gercek `project_references` baglantilari (proje-proje) hala backend'e
+  yaziliyor/API'den siliniyor; dosya/giris-cikis iceren her sey (yerel
+  "links") salt gorsel/prototip - hicbir RAG/backend etkisi yok.
+- **Bilinen sinirlamalar / eklenebilecekler** (kullanicinin "full analiz"
+  talebiyle cikarildi, henuz yapilmadi):
+  - Gercek referanslar farkli dosyalardaki projeler arasindaysa hicbir
+    kartta bu iliskiye dair gorsel ipucu yok (Giris/Cikis'taki "disaridan
+    referans" rozetine benzer bir sey proje-proje icin yok).
+  - Yorum kutusu silme onay istemiyor (dosya siliniyor); bilincli tercih
+    (gercek veri degil) ama tutarlilik icin eklenebilir.
+  - "Tum baglantilari kaldir" rozeti bir projenin sadece GIDEN referanslarini
+    sayiyor, baska bir projenin BUNA verdigi referansi degil.
+  - Secili birden fazla karti birlikte surukleyip tasima yok (secim su an
+    sadece Dosya/Yorum olusturma icin kullaniliyor).
+  - Klavye kisayollari yok (Delete ile sil, ok tuslariyla nudge).
+  - Zoom yuzdesi gostergesi yok.
+
 ## Calisma tarzi / standing kurallar
 
 - **Sadece istendiginde commit et.** Feature branch pushlanirken **main'e
