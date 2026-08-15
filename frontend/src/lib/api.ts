@@ -349,10 +349,11 @@ export const api = {
 	launchProject: (projectId: number, token: string) =>
 		request<LaunchResponse>(`/projects/${projectId}/launch`, {}, token),
 
-	auditLog: (token: string, filters?: { userId?: number; projectId?: number }) => {
+	auditLog: (token: string, filters?: { userId?: number; projectId?: number; limit?: number }) => {
 		const params = new URLSearchParams()
 		if (filters?.userId) params.set("user_id", String(filters.userId))
 		if (filters?.projectId) params.set("project_id", String(filters.projectId))
+		if (filters?.limit) params.set("limit", String(filters.limit))
 		const query = params.toString()
 		return request<AuditLogEntry[]>(`/audit${query ? `?${query}` : ""}`, {}, token)
 	},
