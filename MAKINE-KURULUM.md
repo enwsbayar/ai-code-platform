@@ -9,9 +9,19 @@ hiç çalışmadığı bir oturumda üst üste bulunan gerçek arızalardan çı
 
 ## 1. Kodu çek
 
+**Dikkat**: 2026-08-16 itibarıyla en güncel çalışma (dark mode, canvas
+pan/zoom, çoklu-referans, dosya-sistemi prototipi) `main`'de DEĞİL,
+`feature/ui-polish` dalında — henüz merge edilmedi. `main`'i çekmek bunların
+hiçbirini getirmez.
+
 ```bash
-git pull origin main
+git fetch origin
+git checkout feature/ui-polish
+git pull origin feature/ui-polish
 ```
+
+(`main`'e geçmek istersen `git checkout main && git pull origin main` — ama
+o zaman bugünkü UI/canvas çalışması yok.)
 
 Bu, `backend/`, `rag-platform/*.py`, `hook-scripts/*.ps1`, `cline/` kaynağı,
 `database/init.sql` dahil her şeyi günceller. **Ama aşağıdakilerin hiçbiri
