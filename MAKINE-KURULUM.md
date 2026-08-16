@@ -28,16 +28,41 @@ otomatik güncellenmez.**
 ## 3. Veritabanı şeması
 
 `database/init.sql` **SADECE boş bir Postgres volume'unda** çalışır —
-mevcut bir veritabanına sonradan eklenen `ALTER TABLE` satırları otomatik
-uygulanmaz. Kontrol et:
+mevcut bir veritabanına sonradan eklenen `ALTER TABLE`/`CREATE TABLE`
+satırları otomatik uygulanmaz. Kontrol et:
 
 ```bash
+docker exec cline_db psql -U cline_user -d cline_db -c "\dt"
 docker exec cline_db psql -U cline_user -d cline_db -c "\d projects"
 ```
 
-`database/init.sql`'i oku, en son eklenen `ALTER TABLE` satırlarını bul,
-eksik olan varsa elle çalıştır (örn. bu oturumda `based_on_project_id`
-eksikti, `GET /projects` tamamen 500 dönüyordu).
+`project_references` tablosu **olmalı** (proje çoklu-referans ilişkisi,
+bkz. `CLAUDE.md`). Yoksa iki durum var:
+
+- **`projects` tablosunda hâlâ `based_on_project_id` kolonu varsa** (eski
+  tek-referans şeması) — aşağıdaki migration'ı çalıştır, mevcut veriyi
+  taşır ve eski kolonu kaldırır:
+  ```sql
+  BEGIN;
+  CREATE TABLE project_references (
+    project_id           INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    reference_project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    created_at           TIMESTAMP NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (project_id, reference_project_id),
+    CHECK (project_id <> reference_project_id)
+  );
+  INSERT INTO project_references (project_id, reference_project_id)
+  SELECT id, based_on_project_id FROM projects WHERE based_on_project_id IS NOT NULL;
+  ALTER TABLE projects DROP COLUMN based_on_project_id;
+  COMMIT;
+  ```
+- **`based_on_project_id` kolonu da yoksa** (hiç referans şeması hiç
+  kurulmamış) — sadece yukarıdaki `CREATE TABLE project_references` bloğunu
+  (INSERT/DROP COLUMN olmadan) çalıştır.
+
+Bunun dışında `database/init.sql`'i baştan sona okuyup başka eksik
+`ALTER TABLE` satırı olup olmadığını da kontrol et (yeni sütun eklenmiş
+olabilir) — eksik olan varsa elle çalıştır.
 
 ## 4. `rag-platform/.venv`
 
