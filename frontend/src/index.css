@@ -27,7 +27,9 @@
 
 :root.dark {
 	color-scheme: dark;
-	--color-canvas-grid-dot: rgba(148, 163, 184, 0.07);
+	/* 0.07 idi - koyu arka planda neredeyse hic gorunmuyordu (kullanicinin
+	   bildirdigi sorun). */
+	--color-canvas-grid-dot: rgba(148, 163, 184, 0.22);
 }
 
 body {
