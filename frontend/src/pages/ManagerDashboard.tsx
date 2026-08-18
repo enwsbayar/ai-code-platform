@@ -46,6 +46,7 @@ import { useTheme } from "../context/ThemeContext"
 import { useToast } from "../context/ToastContext"
 import {
 	api,
+	ApiError,
 	type AssignableRole,
 	type AuditLogEntry,
 	type ClassificationDecision,
@@ -92,6 +93,28 @@ function FullscreenPortal({ children }: { children: React.ReactNode }) {
 	return fullscreenElement ? createPortal(children, fullscreenElement) : <>{children}</>
 }
 
+// Bilgisayardan klasor secip yuklerken atlanacak dizinler - rag-platform/config.py
+// DEFAULT_EXCLUDE_DIRS ile ayni ruhta (bagimlilik/derleme klasorleri, dev
+// araclarinin kendi kasa dosyalari) - bunlar olmadan orn. bir node_modules
+// yuzlerce MB/binlerce dosya olarak yuklenmeye calisilirdi.
+const IMPORT_UPLOAD_EXCLUDE_DIRS = new Set([
+	".git",
+	"node_modules",
+	"__pycache__",
+	"dist",
+	"build",
+	".venv",
+	"venv",
+	".next",
+	".turbo",
+	"out",
+	".cache",
+	"target",
+	".pytest_cache",
+	".mypy_cache",
+	".clinerules",
+])
+
 function NewProjectModal({
 	existingProjects,
 	onClose,
@@ -118,7 +141,53 @@ function NewProjectModal({
 	const [decisions, setDecisions] = useState<Record<string, "FRONTEND" | "BACKEND" | "belirsiz">>({})
 	const [isPlanning, setIsPlanning] = useState(false)
 	const [alreadyOrganizedNotice, setAlreadyOrganizedNotice] = useState(false)
+	// Masaustunden/dosya gezgininden klasor secip yukleme (kullanicinin istegi) -
+	// tarayici JS'e secilen klasorun MUTLAK yolunu hicbir zaman vermedigi icin
+	// (bkz. api.uploadImportFolder basligi) yol yazdirmak yerine dosyalarin
+	// icerigini gercekten yukluyoruz.
+	const [isUploadingFolder, setIsUploadingFolder] = useState(false)
+	const [uploadProgress, setUploadProgress] = useState<{ uploaded: number; total: number } | null>(null)
+	const folderInputRef = useRef<HTMLInputElement>(null)
 	useEscapeKey(onClose)
+
+	const handleFolderPick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+		const picked = [...(e.target.files ?? [])]
+		e.target.value = ""
+		if (picked.length === 0 || !user) return
+
+		// Uzun/pahali islemlerden (buyuk repolar) once atlanacak klasorleri disari
+		// filtrele - webkitRelativePath'in ilk parcasi (secilen kok klasorun kendi
+		// adi) haric, yoldaki HERHANGI bir segment IMPORT_UPLOAD_EXCLUDE_DIRS'taysa
+		// atlanir.
+		const files = picked.filter((f) => {
+			const relPath = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name
+			const segments = relPath.split("/").slice(1, -1)
+			return !segments.some((seg) => IMPORT_UPLOAD_EXCLUDE_DIRS.has(seg))
+		})
+		if (files.length === 0) {
+			setError("Seçilen klasörde yüklenecek dosya bulunamadı.")
+			return
+		}
+
+		const firstRelPath = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath || files[0].name
+		const suggestedName = firstRelPath.split("/")[0] || "yeni-klasor"
+
+		setError(undefined)
+		setIsUploadingFolder(true)
+		setUploadProgress({ uploaded: 0, total: files.length })
+		try {
+			const result = await api.uploadImportFolder(suggestedName, files, user.token, (uploaded, total) =>
+				setUploadProgress({ uploaded, total }),
+			)
+			setSourcePath(result.folder_name)
+			if (!name.trim()) setName(result.folder_name)
+		} catch (err) {
+			setError(err instanceof ApiError ? err.message : "Klasör yüklenemedi.")
+		} finally {
+			setIsUploadingFolder(false)
+			setUploadProgress(null)
+		}
+	}
 
 	const toggleIssue = (id: number) => {
 		setSelectedIssueIds((prev) => {
@@ -266,7 +335,7 @@ function NewProjectModal({
 						{classificationItems.map((item) => (
 							<div className="rounded-lg border border-slate-200 p-2 text-xs dark:border-slate-700" key={item.name}>
 								<div className="flex items-center justify-between gap-2">
-									<p className="font-mono text-slate-700 truncate">{item.name}</p>
+									<p className="font-mono text-slate-700 truncate dark:text-slate-200">{item.name}</p>
 									<select
 										className="rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100"
 										onChange={(e) =>
@@ -281,7 +350,7 @@ function NewProjectModal({
 										<option value="belirsiz">Taşıma (belirsiz)</option>
 									</select>
 								</div>
-								{item.reason && <p className="text-slate-500 mt-1">{item.reason}</p>}
+								{item.reason && <p className="text-slate-500 mt-1 dark:text-slate-400">{item.reason}</p>}
 							</div>
 						))}
 					</div>
@@ -319,10 +388,10 @@ function NewProjectModal({
 				onClick={(e) => e.target === e.currentTarget && onClose()}>
 				<div className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl dark:bg-slate-800 dark:ring-1 dark:ring-slate-700">
 					<h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 mb-3">Klasör Organize Edildi</h2>
-					<div className="flex flex-col gap-2 text-sm text-slate-600 mb-4 max-h-48 overflow-y-auto">
+					<div className="flex flex-col gap-2 text-sm text-slate-600 mb-4 max-h-48 overflow-y-auto dark:text-slate-300">
 						{result.moved.length > 0 && (
 							<div>
-								<p className="font-medium text-slate-700">Taşınanlar:</p>
+								<p className="font-medium text-slate-700 dark:text-slate-200">Taşınanlar:</p>
 								<ul className="list-disc list-inside">
 									{result.moved.map((m) => (
 										<li key={m.name}>
@@ -334,8 +403,8 @@ function NewProjectModal({
 						)}
 						{result.unclassified.length > 0 && (
 							<div>
-								<p className="font-medium text-amber-700">Sınıflandırılamadı (elle taşınmalı):</p>
-								<ul className="list-disc list-inside text-amber-700">
+								<p className="font-medium text-amber-700 dark:text-amber-400">Sınıflandırılamadı (elle taşınmalı):</p>
+								<ul className="list-disc list-inside text-amber-700 dark:text-amber-400">
 									{result.unclassified.map((name) => (
 										<li key={name}>{name}</li>
 									))}
@@ -369,7 +438,7 @@ function NewProjectModal({
 									)
 									return (
 										<label
-											className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-xs"
+											className="flex items-start gap-2 rounded-lg border border-slate-200 p-2 text-xs dark:border-slate-700"
 											key={issue.id}>
 											<input
 												checked={selectedIssueIds.has(issue.id)}
@@ -379,16 +448,16 @@ function NewProjectModal({
 												type="checkbox"
 											/>
 											<div className="min-w-0">
-												<p className="font-mono text-slate-500 truncate">{issue.file_path}</p>
-												<p className="text-slate-700">{issue.description}</p>
-												<p className="text-red-600 line-through truncate">{issue.old_text}</p>
-												<p className="text-emerald-700 truncate">{issue.new_text}</p>
+												<p className="font-mono text-slate-500 truncate dark:text-slate-400">{issue.file_path}</p>
+												<p className="text-slate-700 dark:text-slate-200">{issue.description}</p>
+												<p className="text-red-600 line-through truncate dark:text-red-400">{issue.old_text}</p>
+												<p className="text-emerald-700 truncate dark:text-emerald-400">{issue.new_text}</p>
 												{applied && (
 													<p
 														className={
 															applied.status === "applied"
-																? "text-emerald-600 font-medium mt-0.5"
-																: "text-amber-600 font-medium mt-0.5"
+																? "text-emerald-600 font-medium mt-0.5 dark:text-emerald-400"
+																: "text-amber-600 font-medium mt-0.5 dark:text-amber-400"
 														}>
 														{applied.status === "applied" ? "✓ Uygulandı" : `Atlandı: ${applied.reason}`}
 													</p>
@@ -500,22 +569,68 @@ function NewProjectModal({
 							)}
 						</>
 					) : (
-						<div className="flex flex-col gap-1.5">
-							<label className="text-sm font-medium text-slate-700 dark:text-slate-300" htmlFor="source-path">
-								Workspace içindeki klasör adı
-							</label>
-							<input
-								className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100"
-								id="source-path"
-								onChange={(e) => setSourcePath(e.target.value)}
-								placeholder="ör. eski-proje"
-								type="text"
-								value={sourcePath}
-							/>
-							<p className="text-xs text-slate-400">
-								Sunucudaki workspace kökünde zaten var olan bir klasörün adı — mutlak yol değil. Klasör henüz
-								FRONTEND/BACKEND şeklinde düzenlenmemişse otomatik organizasyon devreye girer.
-							</p>
+						<div className="flex flex-col gap-2">
+							<div className="flex flex-col gap-1.5">
+								<span className="text-sm font-medium text-slate-700 dark:text-slate-300">
+									Bilgisayarından klasör seç
+								</span>
+								<button
+									className="flex items-center justify-center gap-1.5 self-start rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-200 dark:hover:bg-slate-600"
+									disabled={isUploadingFolder}
+									onClick={() => folderInputRef.current?.click()}
+									type="button">
+									<UploadIcon className="size-3.5" />
+									{isUploadingFolder ? "Yükleniyor..." : "Bilgisayardan Seç"}
+								</button>
+								<input
+									className="hidden"
+									multiple
+									onChange={handleFolderPick}
+									ref={(el) => {
+										folderInputRef.current = el
+										// webkitdirectory/directory JSX'te tipli degil (standart olmayan
+										// HTML ozellikleri) - dogrudan DOM elemanina yaziyoruz.
+										if (el) {
+											el.setAttribute("webkitdirectory", "")
+											el.setAttribute("directory", "")
+										}
+									}}
+									type="file"
+								/>
+								{uploadProgress && (
+									<p className="text-xs text-slate-400">
+										{uploadProgress.uploaded}/{uploadProgress.total} dosya yüklendi...
+									</p>
+								)}
+								<p className="text-xs text-slate-400">
+									Masaüstünden/dosya gezgininden bir klasör seç - içeriği doğrudan sunucudaki workspace'e
+									yüklenir (node_modules, .git gibi klasörler otomatik atlanır).
+								</p>
+							</div>
+
+							<div className="flex items-center gap-2 text-xs text-slate-400">
+								<div className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+								veya
+								<div className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+							</div>
+
+							<div className="flex flex-col gap-1.5">
+								<label className="text-sm font-medium text-slate-700 dark:text-slate-300" htmlFor="source-path">
+									Workspace içindeki klasör adı
+								</label>
+								<input
+									className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100"
+									id="source-path"
+									onChange={(e) => setSourcePath(e.target.value)}
+									placeholder="ör. eski-proje"
+									type="text"
+									value={sourcePath}
+								/>
+								<p className="text-xs text-slate-400">
+									Sunucudaki workspace kökünde zaten var olan bir klasörün adı — mutlak yol değil. Klasör henüz
+									FRONTEND/BACKEND şeklinde düzenlenmemişse otomatik organizasyon devreye girer.
+								</p>
+							</div>
 						</div>
 					)}
 
@@ -1919,8 +2034,13 @@ function TextNode({
 					// baslatiyordu (CommentBox'taki basliktan farkli olarak burasi header'in
 					// DISINDA, kendi mousedown korumasi yoktu) - textarea'da (yukarida) bu
 					// koruma zaten vardi, tutarsizlik "kod blogunu duzenleyemiyorum" sorununa
-					// yol acmis olabilir (kullanicinin bildirdigi).
-					onMouseDown={(e) => e.stopPropagation()}
+					// yol acmis olabilir (kullanicinin bildirdigi). SADECE sol tik icin
+					// durduruyoruz - orta tik (button 1) container'a ulasip pan baslatabilsin
+					// diye (kosulsuz stopPropagation, orta tikla kod blogu uzerinde
+					// gezinmeyi de kirmisti - kullanicinin bildirdigi ikinci sorun).
+					onMouseDown={(e) => {
+						if (e.button === 0) e.stopPropagation()
+					}}
 					style={{ color: text.fontColor, fontSize: text.fontSize, fontFamily: text.monospace ? "monospace" : undefined }}
 					title="Düzenlemek için çift tıkla">
 					{text.text}
@@ -2061,7 +2181,12 @@ function ImageNode({
 					<button
 						className="flex size-full flex-col items-center justify-center gap-1.5 text-slate-400 hover:text-indigo-500 dark:text-slate-500 dark:hover:text-indigo-400"
 						onClick={() => fileInputRef.current?.click()}
-						onMouseDown={(e) => e.stopPropagation()}
+						onMouseDown={(e) => {
+							// Sadece sol tik durdurulur - orta tikla bu bos gorsel alaninin
+							// uzerinden de gezinilebilsin diye (TextNode govdesindeki ayni
+							// duzeltme, bkz. yukarisi).
+							if (e.button === 0) e.stopPropagation()
+						}}
 						type="button">
 						<UploadIcon className="size-6" />
 						<span className="text-xs font-medium">PC'den ekle</span>

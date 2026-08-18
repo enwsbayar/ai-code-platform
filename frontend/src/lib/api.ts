@@ -249,6 +249,38 @@ export const api = {
 			token,
 		),
 
+	// request()'i KULLANMAZ - o Content-Type'i hep "application/json"a sabitliyor,
+	// FormData ile multipart/form-data (kendi boundary'siyle) gonderebilmek icin
+	// tarayicinin bu basligi KENDISI koymasi gerekiyor (elle set edilirse boundary
+	// eksik kalir, backend govdeyi parse edemez).
+	uploadImportFolder: async (
+		folderName: string,
+		files: File[],
+		token: string,
+		onProgress?: (uploaded: number, total: number) => void,
+	): Promise<{ folder_name: string; files_written: number }> => {
+		const formData = new FormData()
+		formData.append("folder_name", folderName)
+		for (const file of files) {
+			// 3. arguman (dosyanin webkitRelativePath'i) onemli - backend bunu
+			// klasor yapisini yeniden olusturmak icin kullanir (bkz. main.py
+			// upload_project_folder).
+			formData.append("files", file, (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name)
+		}
+		onProgress?.(0, files.length)
+		const response = await fetch(`${API_BASE}/projects/import-upload`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}` },
+			body: formData,
+		})
+		if (!response.ok) {
+			const data = await response.json().catch(() => ({}))
+			throw new ApiError(data.detail || "Yükleme başarısız.")
+		}
+		onProgress?.(files.length, files.length)
+		return response.json()
+	},
+
 	createProject: (
 		name: string,
 		token: string,
