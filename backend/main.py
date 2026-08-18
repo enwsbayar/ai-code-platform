@@ -5,7 +5,7 @@ import shutil
 import requests
 from datetime import datetime, timedelta
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from fastapi import FastAPI, HTTPException, Header, Depends, Request
+from fastapi import FastAPI, HTTPException, Header, Depends, Request, File, Form, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional
@@ -759,6 +759,56 @@ def list_projects(user: dict = Depends(get_current_user)):
     finally:
         cursor.close()
         conn.close()
+
+@app.post("/projects/import-upload")
+async def upload_project_folder(
+    folder_name: str = Form(...),
+    files: list[UploadFile] = File(...),
+    user: dict = Depends(require_manager),
+):
+    """Tarayicidan (masaustu/dosya gezgini) secilen bir klasoru workspace/ altina
+    yukler. Browser guvenligi yuzunden JS'e secilen klasorun MUTLAK yolu HICBIR
+    ZAMAN verilmiyor (webkitdirectory sadece dosya listesi + her dosyanin klasor
+    KOKUNE goreli yolunu - webkitRelativePath - veriyor) - bu yuzden "mevcut
+    klasoru ice aktar" akisi bir yol YAZDIRMAK yerine dosyalarin GERCEK
+    ICERIGINI yukluyor (kullanicinin istegi: "masaustunden ya da dosya
+    gezgininden secebileyim").
+
+    Frontend her dosyayi FormData.append'in 3. argumaniyla (dosya adi yerine)
+    file.webkitRelativePath ile gonderiyor (orn. "Cline-repo/src/index.ts") -
+    ilk parca (secilen kok klasorun KENDI adi) atilip geri kalani folder_name
+    altina yeniden birlestirilir.
+    """
+    safe_name = folder_name.strip()
+    if not safe_name or "/" in safe_name or "\\" in safe_name or safe_name in (".", ".."):
+        raise HTTPException(status_code=400, detail="Geçersiz klasör adı.")
+
+    target_root = Path(WORKSPACE_ROOT, safe_name).resolve()
+    if target_root.exists():
+        raise HTTPException(status_code=400, detail=f"'{safe_name}' klasörü zaten var.")
+
+    written = 0
+    for upload in files:
+        rel = PurePosixPath(upload.filename or "")
+        parts = rel.parts[1:] if len(rel.parts) > 1 else rel.parts
+        if not parts:
+            continue
+        dest = target_root.joinpath(*parts).resolve()
+        # Path traversal koruma - dest'in gercekten target_root altinda kaldigini
+        # dogrula (orn. dosya adinda ".." varsa disari cikabilirdi).
+        if target_root not in dest.parents:
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        content = await upload.read()
+        dest.write_bytes(content)
+        written += 1
+
+    if written == 0:
+        if target_root.exists():
+            shutil.rmtree(target_root, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="Hiçbir dosya yüklenemedi.")
+
+    return {"folder_name": safe_name, "files_written": written}
 
 @app.post("/projects/plan-import")
 def plan_project_import(request: PlanImportRequest, user: dict = Depends(require_manager)):
