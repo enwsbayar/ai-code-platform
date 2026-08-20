@@ -998,11 +998,15 @@ function AnalyzeControl({
 
 	useEffect(() => {
 		// İlk açılışta zaten daha önce analiz edilmiş mi diye bir kereliğine bak -
-		// her sayfa yenilemesinde "Analizle" butonuna geri dönmesin.
+		// her sayfa yenilemesinde "Analizle" butonuna geri dönmesin. Iş hâlâ
+		// "running" ise polling'i de başlat - yoksa (örn. sayfa yenilendiğinde
+		// ya da iş panel dışından tetiklendiğinde) ilerleme o anki tek
+		// görüntüde donuk kalır, arkada iş bitene kadar hiç güncellenmez.
 		api
 			.reindexStatus(project.id, token)
 			.then((s) => {
 				if (s.status !== "not_started") setStatus(s)
+				if (s.status === "running") startPolling()
 			})
 			.catch(() => {})
 		return () => {
@@ -1107,9 +1111,36 @@ function FolderAnalyzeControl({ projects, token }: { projects: Project[]; token:
 	const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
 	useEffect(() => {
+		// AnalyzeControl'deki ayni sorun: sayfa yenilendiginde ya da is panel
+		// disindan tetiklendiginde, "running" bir isi gormeden ilerlemeyi
+		// hic guncellemiyorduk. Mount'ta bir kereligine kontrol edip
+		// gerekiyorsa polling'i devam ettir.
+		const ids = projects.map((p) => p.id)
+		Promise.all(
+			ids.map(async (id) => {
+				try {
+					return [id, await api.reindexStatus(id, token)] as const
+				} catch {
+					return null
+				}
+			}),
+		).then((entries) => {
+			const next: Record<number, ReindexStatus> = {}
+			let anyRunning = false
+			for (const entry of entries) {
+				if (!entry) continue
+				const [id, s] = entry
+				if (s.status === "not_started") continue
+				next[id] = s
+				if (s.status === "running") anyRunning = true
+			}
+			if (Object.keys(next).length > 0) setStatuses(next)
+			if (anyRunning) startPolling(ids)
+		})
 		return () => {
 			if (pollRef.current) clearInterval(pollRef.current)
 		}
+		// eslint-disable-next-line react-hooks/exhaustive-deps
 	}, [])
 
 	const startPolling = (ids: number[]) => {
@@ -3856,11 +3887,11 @@ function ProjectCanvas({
 				</div>
 			</div>
 			<p className="text-xs text-slate-400 mt-2 dark:text-slate-500">
-				Bos bir alani sol tikla tutup surukleyerek birden fazla ogeyi secin, cikan sekmeden Dosya ya da Yorum
-				olusturun (adini/rengini kartin uzerinden degistirebilirsiniz). Orta tikla tutup surukleyerek gezinin,
-				tekerlekle yakinlastirip uzaklastirin. Bir kartin sag kenarindaki noktadan baska bir karta surukleyerek
-				baglanti kurun; bir dosyanin icindeyken Giris/Cikis modullerinden disaridaki bir projeyi de referans
-				olarak ekleyebilirsiniz. Bos alana sag tiklayarak o noktada yeni proje olusturabilirsiniz.
+				Boş bir alanı sol tıkla tutup sürükleyerek birden fazla öğeyi seçin, çıkan sekmeden Dosya ya da Yorum
+				oluşturun (adını/rengini kartın üzerinden değiştirebilirsiniz). Orta tıkla tutup sürükleyerek gezinin,
+				tekerlekle yakınlaştırıp uzaklaştırın. Bir kartın sağ kenarındaki noktadan başka bir karta sürükleyerek
+				bağlantı kurun; bir dosyanın içindeyken Giriş/Çıkış modüllerinden dışarıdaki bir projeyi de referans
+				olarak ekleyebilirsiniz. Boş alana sağ tıklayarak o noktada yeni proje oluşturabilirsiniz.
 			</p>
 
 			{newProjectAt && (

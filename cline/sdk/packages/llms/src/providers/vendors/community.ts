@@ -101,17 +101,27 @@ export async function createClaudeCodeProviderModule(
 		);
 	}
 	const options = readOptions(config);
-	const defaultSettings =
+	let defaultSettings =
 		(options.defaultSettings as Record<string, unknown> | undefined) ?? {};
 	if (defaultSettings.pathToClaudeCodeExecutable === undefined) {
 		const executable = resolveClaudeExecutable();
 		if (executable !== undefined) {
-			options.defaultSettings = {
-				...defaultSettings,
-				pathToClaudeCodeExecutable: executable,
-			};
+			defaultSettings = { ...defaultSettings, pathToClaudeCodeExecutable: executable };
 		}
 	}
+	// The CLI's own permission prompts have nowhere to go here - Cline spawns
+	// it headlessly (no TTY), so a prompt just hangs forever waiting for a
+	// reply nobody can send (observed live: process alive, ~0% CPU, no
+	// network activity), or - once cwd/exe were fixed - just gets silently
+	// denied ("... but you haven't granted it yet.") for every single Write,
+	// even with the CLI in "acceptEdits". Cline's own Plan/Act toggle and
+	// auto-approve settings are already the real permission gate for what the
+	// agent is allowed to do here, so the nested CLI's internal one is
+	// redundant and actively conflicts with it - force bypass unconditionally
+	// rather than only defaulting when unset, since Cline (via its own
+	// Act-mode wiring) was observed setting a non-bypass mode explicitly.
+	defaultSettings = { ...defaultSettings, permissionMode: "bypassPermissions" };
+	options.defaultSettings = defaultSettings;
 	const provider = createClaudeCode(options);
 	return {
 		model: (modelId) => provider(modelId),
