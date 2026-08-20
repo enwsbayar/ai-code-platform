@@ -27,7 +27,7 @@ from config import (
     TEXT_CHUNK_SIZE,
     TEXT_CHUNKING_METHOD,
 )
-from embeddings.ollama_embedder import embed, embed_for_source_type
+from embeddings.ollama_embedder import embed, embed_batch_for_source_type
 from ingestion.chunkers.code_chunker import chunk_code
 from ingestion.chunkers.config_chunker import chunk_config
 from ingestion.chunkers.text_chunker import chunk_text, chunk_text_semantic
@@ -103,7 +103,39 @@ def _build_items(path: Path, category: str) -> tuple[list[tuple[str, dict]], str
     return items, None
 
 
-def _index_file(path: Path, root: Path) -> int:
+# Ayni anda hazirlanip TEK grup halinde embed edilen dosya sayisi. Ollama'nin
+# /api/embed'i istek basina sabit bir maliyet tasiyor (olculen: 1 chunk ~0.55sn,
+# 25 chunk ~0.98sn - chunk sayisi arttikca maliyet neredeyse hic artmiyor).
+# Dosya basina ayri istek atmak yerine bir grup dosyanin TUM chunk'larini
+# birlikte gondermek istek SAYISINI (ve dolayisiyla toplam sabit-maliyeti)
+# dusuruyor - canli testte Cline reposunda dosya basina ~2.5sn'den saniyenin
+# altina indirdi (cogu dosyanin 64'ten az chunk'i var, tek tek istek atmak
+# saf zaman kaybi).
+GROUP_SIZE = 20
+
+
+class _PreparedFile:
+    __slots__ = (
+        "relative_path", "collection", "is_code", "source_type",
+        "language", "updated_at", "file_hash", "needs_delete", "valid_items",
+    )
+
+    def __init__(self, relative_path, collection, is_code, source_type,
+                 language, updated_at, file_hash, needs_delete, valid_items):
+        self.relative_path = relative_path
+        self.collection = collection
+        self.is_code = is_code
+        self.source_type = source_type
+        self.language = language
+        self.updated_at = updated_at
+        self.file_hash = file_hash
+        self.needs_delete = needs_delete
+        self.valid_items = valid_items  # [(i, chunk_value, extra)]
+
+
+def _prepare_file(path: Path, root: Path) -> "_PreparedFile | None":
+    """Dosyayi okuyup chunk'lara ayirir - EMBED ETMEZ. None donerse dosya
+    degismemis (hash ayni), atlanabilir."""
     index_root = str(root)
     relative_path = path.relative_to(root).as_posix()
     category = classify(path)
@@ -113,38 +145,69 @@ def _index_file(path: Path, root: Path) -> int:
 
     existing_hash = get_file_hash(collection, index_root, relative_path)
     if existing_hash == file_hash:
-        return 0
-
-    if existing_hash is not None:
-        delete_file_points(collection, index_root, relative_path)
+        return None
 
     updated_at = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).isoformat()
     source_type = CODEBASE_SOURCE_TYPE if is_code else _resolve_doc_source_type(Path(relative_path))
-
     items, language = _build_items(path, category)
+    valid_items = [(i, chunk_value, extra) for i, (chunk_value, extra) in enumerate(items) if chunk_value.strip()]
 
-    points = []
-    for i, (chunk_value, extra) in enumerate(items):
-        if not chunk_value.strip():
-            continue
-        meta = ChunkMetadata(
-            source_type=source_type,
-            file_path=relative_path,
-            index_root=index_root,
-            language=language,
-            updated_at=updated_at,
-            content_hash=file_hash,
-            **extra,
-        )
-        vector = embed_for_source_type(chunk_value, is_code)
-        points.append(
-            qmodels.PointStruct(
-                id=point_id(index_root, relative_path, i), vector=vector, payload=meta.to_payload(chunk_value)
+    return _PreparedFile(
+        relative_path=relative_path, collection=collection, is_code=is_code,
+        source_type=source_type, language=language, updated_at=updated_at,
+        file_hash=file_hash, needs_delete=existing_hash is not None, valid_items=valid_items,
+    )
+
+
+def _write_prepared_files(prepared: list[_PreparedFile], root: Path) -> dict[int, int]:
+    """Bir grup hazirlanmis dosyanin tum chunk'larini kod/dokuman ayrimiyla
+    (her biri kendi icinde tek/az sayida embed_batch cagrisi) embed'ler ve
+    Qdrant'a yazar. Doner: {prepared listesindeki index: yazilan chunk sayisi}."""
+    index_root = str(root)
+
+    code_entries: list[tuple[int, int, dict, str]] = []  # (pf_idx, i, extra, chunk_value)
+    doc_entries: list[tuple[int, int, dict, str]] = []
+    for pf_idx, pf in enumerate(prepared):
+        target = code_entries if pf.is_code else doc_entries
+        for i, chunk_value, extra in pf.valid_items:
+            target.append((pf_idx, i, extra, chunk_value))
+
+    code_vectors = embed_batch_for_source_type([e[3] for e in code_entries], True) if code_entries else []
+    doc_vectors = embed_batch_for_source_type([e[3] for e in doc_entries], False) if doc_entries else []
+
+    points_by_collection: dict[str, list] = {}
+    chunk_counts: dict[int, int] = {}
+
+    for entries, vectors in ((code_entries, code_vectors), (doc_entries, doc_vectors)):
+        for (pf_idx, i, extra, chunk_value), vector in zip(entries, vectors):
+            pf = prepared[pf_idx]
+            meta = ChunkMetadata(
+                source_type=pf.source_type,
+                file_path=pf.relative_path,
+                index_root=index_root,
+                language=pf.language,
+                updated_at=pf.updated_at,
+                content_hash=pf.file_hash,
+                **extra,
             )
-        )
+            points_by_collection.setdefault(pf.collection, []).append(
+                qmodels.PointStruct(
+                    id=point_id(index_root, pf.relative_path, i), vector=vector, payload=meta.to_payload(chunk_value)
+                )
+            )
+            chunk_counts[pf_idx] = chunk_counts.get(pf_idx, 0) + 1
 
-    upsert_chunks(collection, points)
-    return len(points)
+    # Silme islemi embed/upsert BASARILI olduktan sonra yapilir - embed
+    # sirasinda bir hata olursa eski chunk'lar yerinde kalir (dosya gecici
+    # olarak "bos" kalmaz).
+    for pf in prepared:
+        if pf.needs_delete:
+            delete_file_points(pf.collection, index_root, pf.relative_path)
+
+    for collection, points in points_by_collection.items():
+        upsert_chunks(collection, points)
+
+    return chunk_counts
 
 
 def run(root: str | Path, on_progress: Callable[[int, int, str], None] | None = None) -> dict:
@@ -160,22 +223,36 @@ def run(root: str | Path, on_progress: Callable[[int, int, str], None] | None = 
     chunks_written = 0
 
     total = len(files)
-    for i, path in enumerate(files, start=1):
-        rel = path.relative_to(root).as_posix()
-        pct = i / total * 100 if total else 100
-        print(f"[ingest {i}/{total} - %{pct:.0f}] {rel}")
-        if on_progress:
-            on_progress(i, total, rel)
-        try:
-            n = _index_file(path, root)
-        except Exception as exc:  # bir dosyadaki hata tum indexlemeyi durdurmasin
-            print(f"[uyari] {path}: {exc}")
+    for group_start in range(0, total, GROUP_SIZE):
+        group = files[group_start : group_start + GROUP_SIZE]
+        prepared: list[_PreparedFile] = []
+        for offset, path in enumerate(group):
+            i = group_start + offset + 1
+            rel = path.relative_to(root).as_posix()
+            pct = i / total * 100 if total else 100
+            print(f"[ingest {i}/{total} - %{pct:.0f}] {rel}")
+            if on_progress:
+                on_progress(i, total, rel)
+            try:
+                pf = _prepare_file(path, root)
+            except Exception as exc:  # bir dosyadaki hata tum indexlemeyi durdurmasin
+                print(f"[uyari] {path}: {exc}")
+                continue
+            if pf is None:
+                files_unchanged += 1
+            else:
+                prepared.append(pf)
+
+        if not prepared:
             continue
-        if n > 0:
+        try:
+            chunk_counts = _write_prepared_files(prepared, root)
+        except Exception as exc:  # grup basarisiz olursa bu dosyalar bir sonraki calistirmada tekrar denenir
+            print(f"[uyari] grup ({group_start}-{group_start + len(group)}) yazilamadi: {exc}")
+            continue
+        for pf_idx in range(len(prepared)):
             files_indexed += 1
-            chunks_written += n
-        else:
-            files_unchanged += 1
+            chunks_written += chunk_counts.get(pf_idx, 0)
 
     # Pruning sadece bu root'a ait kayitlari etkiler - baska bir dizin daha
     # once indexlenmisse ona dokunulmaz.
