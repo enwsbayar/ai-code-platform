@@ -79,6 +79,20 @@ export async function activate(context: vscode.ExtensionContext) {
 	// 3. One-time export of VSCode's native storage to shared file-backed stores.
 	// After this, all platforms (VSCode, CLI, JetBrains) read from ~/.cline/data/.
 	const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath
+	// VS Code launches the extension host with process.cwd() pointing at the
+	// VS Code install directory, not the open workspace - providers that shell
+	// out to a CLI (e.g. the Claude Code provider) and rely on process.cwd()
+	// for their working directory inherit that wrong path, sandboxing the CLI
+	// to VS Code's own install folder instead of the project (observed live:
+	// "Claude requested permissions to read from <project> but you haven't
+	// granted it yet" for a folder never actually referenced by name).
+	if (workspacePath) {
+		try {
+			process.chdir(workspacePath)
+		} catch {
+			// non-fatal - worst case providers keep inheriting the wrong cwd
+		}
+	}
 	const storageContext = createStorageContext({ workspacePath })
 	await exportVSCodeStorageToSharedFiles(context, storageContext)
 

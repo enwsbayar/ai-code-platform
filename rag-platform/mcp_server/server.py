@@ -50,6 +50,20 @@ def _format_results(
         return "Alakali bir sonuc bulunamadi."
 
     parts = []
+    # hook_query.py'deki ayni gerekce: talimat kodun tam yaninda olmali,
+    # ayri bir sistem hatirlatmasinda kaybolmasin. search_codebase modelin
+    # kendi karariyla cagirdigi bir tool oldugu icin, sonuc metnine
+    # bakmasi kesin - talimati burada gormesi TaskStart'takinden daha guvenilir.
+    if any(r["metadata"].get("source_type") == "codebase" for r in results):
+        parts.append(
+            "ASAGIDAKI KOD PARCALARINI arka plan bilgisi gibi degil, UYULMASI "
+            "ZORUNLU somut ornek olarak kullan: yeni kod yazarken buradaki "
+            "degisken/fonksiyon/sinif isimlerini, adlandirma dilini (ornegin "
+            "Turkce isimler kullanilmissa SEN DE Turkce kullan - genel Ingilizce "
+            "isimlendirme onyargina donme), tarama/islem sirasini ve genel kod "
+            "tarzini BIREBIR koru. Sadece istegin gerektirdigi mantiksal "
+            "farkliligi uygula, geri kalan her seyi ayni birak."
+        )
     for r in results:
         meta = r["metadata"]
         location = meta.get("file_path", "?")

@@ -107,6 +107,11 @@ export interface ProjectChunk {
 	snippet: string
 }
 
+export interface ReferenceProject {
+	id: number
+	name: string
+}
+
 export interface Project {
 	id: number
 	name: string
@@ -114,8 +119,7 @@ export interface Project {
 	created_at: string
 	folders: ProjectFolder[]
 	organize_result?: OrganizeResult
-	based_on_project_id: number | null
-	based_on_project_name: string | null
+	reference_projects: ReferenceProject[]
 }
 
 export interface PendingPermissionRequest {
@@ -245,12 +249,44 @@ export const api = {
 			token,
 		),
 
+	// request()'i KULLANMAZ - o Content-Type'i hep "application/json"a sabitliyor,
+	// FormData ile multipart/form-data (kendi boundary'siyle) gonderebilmek icin
+	// tarayicinin bu basligi KENDISI koymasi gerekiyor (elle set edilirse boundary
+	// eksik kalir, backend govdeyi parse edemez).
+	uploadImportFolder: async (
+		folderName: string,
+		files: File[],
+		token: string,
+		onProgress?: (uploaded: number, total: number) => void,
+	): Promise<{ folder_name: string; files_written: number }> => {
+		const formData = new FormData()
+		formData.append("folder_name", folderName)
+		for (const file of files) {
+			// 3. arguman (dosyanin webkitRelativePath'i) onemli - backend bunu
+			// klasor yapisini yeniden olusturmak icin kullanir (bkz. main.py
+			// upload_project_folder).
+			formData.append("files", file, (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name)
+		}
+		onProgress?.(0, files.length)
+		const response = await fetch(`${API_BASE}/projects/import-upload`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}` },
+			body: formData,
+		})
+		if (!response.ok) {
+			const data = await response.json().catch(() => ({}))
+			throw new ApiError(data.detail || "Yükleme başarısız.")
+		}
+		onProgress?.(files.length, files.length)
+		return response.json()
+	},
+
 	createProject: (
 		name: string,
 		token: string,
 		sourcePath?: string,
 		classificationDecisions?: ClassificationDecision[],
-		basedOnProjectId?: number,
+		basedOnProjectIds?: number[],
 	) =>
 		request<Project>(
 			"/projects",
@@ -260,7 +296,7 @@ export const api = {
 					name,
 					source_path: sourcePath ?? null,
 					classification_decisions: classificationDecisions ?? null,
-					based_on_project_id: basedOnProjectId ?? null,
+					based_on_project_ids: basedOnProjectIds ?? null,
 				}),
 			},
 			token,
@@ -269,10 +305,17 @@ export const api = {
 	deleteProject: (projectId: number, token: string) =>
 		request<{ message: string }>(`/projects/${projectId}`, { method: "DELETE" }, token),
 
-	updateProjectBasedOn: (projectId: number, basedOnProjectId: number | null, token: string) =>
-		request<{ id: number; based_on_project_id: number | null }>(
-			`/projects/${projectId}`,
-			{ method: "PATCH", body: JSON.stringify({ based_on_project_id: basedOnProjectId }) },
+	addProjectReference: (projectId: number, referenceProjectId: number, token: string) =>
+		request<ReferenceProject>(
+			`/projects/${projectId}/references/${referenceProjectId}`,
+			{ method: "POST" },
+			token,
+		),
+
+	removeProjectReference: (projectId: number, referenceProjectId: number, token: string) =>
+		request<{ message: string }>(
+			`/projects/${projectId}/references/${referenceProjectId}`,
+			{ method: "DELETE" },
 			token,
 		),
 
@@ -349,10 +392,11 @@ export const api = {
 	launchProject: (projectId: number, token: string) =>
 		request<LaunchResponse>(`/projects/${projectId}/launch`, {}, token),
 
-	auditLog: (token: string, filters?: { userId?: number; projectId?: number }) => {
+	auditLog: (token: string, filters?: { userId?: number; projectId?: number; limit?: number }) => {
 		const params = new URLSearchParams()
 		if (filters?.userId) params.set("user_id", String(filters.userId))
 		if (filters?.projectId) params.set("project_id", String(filters.projectId))
+		if (filters?.limit) params.set("limit", String(filters.limit))
 		const query = params.toString()
 		return request<AuditLogEntry[]>(`/audit${query ? `?${query}` : ""}`, {}, token)
 	},

@@ -33,6 +33,16 @@ IGNORED_NAMES = {
 }
 MAX_LISTING_FILES = 40  # giris basina LLM'e gosterilen dosya sayisi ust siniri (prompt boyutu icin)
 MAX_LISTING_DEPTH = 3
+# Tek LLM cagrisinda gonderilen ust-seviye giris sayisi. Cline gibi gercek,
+# buyuk repolarda (30+ ust-seviye giris - cogu nokta-klasor) tek dev bir
+# prompt'ta hepsini birden istemek kucuk yerel modelleri (qwen2.5-coder:3b)
+# "kaybettiriyordu": bazi girisleri (ozellikle nokta-klasorleri) yanit
+# JSON'undan tamamen atliyor, kalanlar icin de gercek analiz yerine ayni
+# tembel/genel gerekceyi ("Markdown dosyasi... arayuz kodu icermez") tekrar
+# tekrar donduruyordu - canli testte Cline reposuyla yakalandi. Kucuk
+# gruplar halinde ayri cagrilar, her grup icin modelin gercekten dikkatini
+# dagitmadan cevap vermesini sagliyor.
+BATCH_SIZE = 6
 
 
 def _list_entry_files(path: Path) -> list[str]:
@@ -135,16 +145,21 @@ def plan_classification(root: Path) -> dict:
         return {"status": "needs_review", "items": []}
 
     entry_names = {e["name"] for e in entries}
+    # Gruplar halinde ayri cagrilar (bkz. BATCH_SIZE basligi) - bir grubun
+    # basarisiz olmasi digerlerini engellemez, sadece o gruptaki girisler
+    # "belirsiz" kalir.
     items: list[dict] = []
-    try:
-        raw = _call_ollama(_build_prompt(entries))
-        parsed = json.loads(raw)
-        items = parsed.get("items", [])
-    except (requests.RequestException, json.JSONDecodeError, KeyError):
-        # Ollama'ya ulasilamadi ya da gecersiz JSON dondu - asagida tum
-        # girisler "belirsiz" olarak manager'a gosterilecek, hicbiri
-        # otomatik/sessizce bir yere atanmayacak.
-        items = []
+    for i in range(0, len(entries), BATCH_SIZE):
+        batch = entries[i : i + BATCH_SIZE]
+        try:
+            raw = _call_ollama(_build_prompt(batch))
+            parsed = json.loads(raw)
+            items.extend(parsed.get("items", []))
+        except (requests.RequestException, json.JSONDecodeError, KeyError):
+            # Ollama'ya ulasilamadi ya da gecersiz JSON dondu - bu gruptaki
+            # girisler asagida "belirsiz" olarak manager'a gosterilecek,
+            # hicbiri otomatik/sessizce bir yere atanmayacak.
+            continue
 
     # LLM'in uydurmadigini dogrula: gercek olmayan bir "name" ya da gecersiz
     # bir "destination" donerse o ogeyi guvenilir sayma.

@@ -12,3 +12,6 @@ python-dotenv==1.0.1
 pydantic==2.7.1
 qdrant-client==1.9.1
 requests==2.32.3
+# Klasor ice aktarma (POST /projects/import-upload) icin - FastAPI/Starlette
+# multipart/form-data (File/Form) govdesini bu paket olmadan parse edemez.
+python-multipart==0.0.9

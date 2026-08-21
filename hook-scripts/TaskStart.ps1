@@ -64,18 +64,25 @@ try {
     }
 
     # Referans proje hatirlatmasi: kullanici panelde bu projeyi baska (onceden
-    # analiz edilmis) bir projeye bagladiysa, kod yazmadan once o projenin
-    # RAG'e indexlenmis icerigine (konvansiyonlar, benzer fonksiyonlar) bakmasi
-    # icin hatirlatiliyor. Otomatik degil - model kullanici acikca istemese
-    # bile arama yapmayi SECMELI, aksi halde referansin hicbir etkisi olmuyordu
-    # (canli testte yakalandi: index_roots'a eklenmis olmasi Cline'i kendiliginden
-    # arama yaptirmiyordu, sadece arasa oray da tarayabiliyordu).
-    if ($acl.based_on_project_name) {
-        $refNote = "REFERANS_PROJE: Bu proje '$($acl.based_on_project_name)' projesini referans aliyor " +
-                   "(onceden analiz edilmis/RAG'e indexlenmis). Kod yazmaya baslamadan once, ozellikle " +
-                   "kullanicinin istegi belirsizse, RAG arama arac(lar)ini kullanarak '$($acl.based_on_project_name)' " +
-                   "projesindeki ilgili kodu/konvansiyonlari incele ve aynı desende ilerlemeye calis. " +
-                   "'$($acl.based_on_project_name)' projesinin dosyalarina ASLA YAZMA - sadece referans olarak oku."
+    # analiz edilmis) bir veya birden fazla projeye bagladiysa, kod yazmadan
+    # once o projelerin RAG'e indexlenmis icerigine (konvansiyonlar, benzer
+    # fonksiyonlar) bakmasi icin hatirlatiliyor. Otomatik degil - model
+    # kullanici acikca istemese bile arama yapmayi SECMELI, aksi halde
+    # referansin hicbir etkisi olmuyordu (canli testte yakalandi: index_roots'a
+    # eklenmis olmasi Cline'i kendiliginden arama yaptirmiyordu, sadece arasa
+    # oray da tarayabiliyordu).
+    if ($acl.reference_project_names -and $acl.reference_project_names.Count -gt 0) {
+        $refList = "'" + ($acl.reference_project_names -join "', '") + "'"
+        $refNote = "REFERANS_PROJE: Bu proje $refList projelerini referans aliyor " +
+                   "(onceden analiz edilmis/RAG'e indexlenmis). Kod yazmaya baslamadan once search_codebase ile " +
+                   "bu projelerdeki ilgili kodu ara ve MUTLAKA incele - bu adimi atlama. " +
+                   "Yeni kodu yazarken genel best-practice yaklasimina degil, bu projelerdeki GERCEK " +
+                   "konvansiyonlara birebir uy: degisken/fonksiyon/sinif adlandirma dili ve deseni (orn. " +
+                   "Turkce isimler kullaniliyorsa sen de Turkce kullan), yorum/dokstring stili, hata yonetimi " +
+                   "ve genel kod yapisi dahil. Amac 'benzer isi yapan bir kod' degil, o projelerin yazarinin " +
+                   "yazmis olabilecegi koda en yakin sonuc. Birden fazla referans varsa aralarinda celiskili " +
+                   "konvansiyon gorursen en alakali/en cok eslesen projeninkini esas al. " +
+                   "$refList projelerinin dosyalarina ASLA YAZMA - sadece referans olarak oku."
         $ctx = if ($ctx) { "$ctx`n`n$refNote" } else { $refNote }
     }
 } catch {

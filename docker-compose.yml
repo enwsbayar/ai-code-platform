@@ -53,6 +53,12 @@ services:
       # oyle bir ikinci sunucu yok, tek Ollama 11434'te calisiyor ve qwen2.5-coder:3b
       # zaten orada yukleniyor. QDRANT_HOST ile ayni sebepten "host.docker.internal".
       OLLAMA_LLM_HOST: http://host.docker.internal:11434
+      # llm_organizer.py'nin varsayilani (qwen2.5-coder:3b) buyuk/gercek repolarda
+      # (orn. Cline'in kendi reposu) girisleri unutup ("LLM önerisi alınamadı")
+      # ya da tembel/genel gerekceler tekrarlayarak guvenilmez sonuc veriyordu -
+      # canli testte yakalandi. qwen2.5:7b zaten bu makinede kurulu, indirmeye
+      # gerek yok.
+      PATH_ANALYSIS_MODEL: qwen2.5:7b
       # hook-scripts/*.ps1|.sh'i KOPYALAMAK icin (provisioning.py, GET /projects/{id}/launch
       # container icinden cagirdiginda) - backend'in Docker build context'i yalnizca
       # ./backend, hook-scripts/ container'da baska turlu hic mevcut olmaz (canli
