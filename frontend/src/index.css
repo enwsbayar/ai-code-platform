@@ -1,7 +1,35 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Dark mode "yuzey" (surface) hiyerarsisi: varsayilan Tailwind slate paleti
+   (#1e293b/#334155 vb.) dumduz/tek-ton gorunuyordu - sayfa arka plani ile kart
+   arka plani arasindaki fark cok azdi, kartlar "havada asili" gibi duruyordu.
+   Bu degiskenleri SADECE .dark kapsaminda ezerek - GitHub Dark'a yakin bir
+   palet ile - hicbir component dosyasina dokunmadan (halihazirda her yerde
+   kullanilan dark:bg-slate-800/dark:border-slate-700 vb. utility'ler zaten bu
+   degiskenleri okuyor) genel gorunumu iyilestiriyoruz. Vurgu rengi (indigo-600)
+   de koyu temada biraz soluk kaliyordu - orada da bir ton acildi (indigo-500).*/
+:root.dark {
+	--color-slate-900: #0a0d12;
+	--color-slate-800: #12161d;
+	--color-slate-700: #1c212b;
+	--color-slate-600: #2a313d;
+	--color-slate-400: #8b95a3;
+	--color-slate-500: #6b7481;
+	--color-indigo-600: #6366f1;
+}
+
 :root {
 	color-scheme: light;
+	--color-canvas-grid-dot: rgba(100, 116, 139, 0.35);
+}
+
+:root.dark {
+	color-scheme: dark;
+	/* 0.07 idi - koyu arka planda neredeyse hic gorunmuyordu (kullanicinin
+	   bildirdigi sorun). */
+	--color-canvas-grid-dot: rgba(148, 163, 184, 0.22);
 }
 
 body {
@@ -9,4 +37,46 @@ body {
 	font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
 	background: #f4f5f7;
 	color: #1f2430;
+}
+
+.dark body {
+	background: var(--color-slate-900);
+	color: #e6edf3;
+}
+
+/* Native confirm()/skeleton animasyonlari icin - Tailwind'in kendi animate-pulse'u
+   yeterli, burada sadece skeleton'un koyu temada da gorunur kalmasini sagliyoruz. */
+.skeleton {
+	background-image: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.4), transparent);
+}
+
+.dark .skeleton {
+	background-image: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.06), transparent);
+}
+
+@keyframes toast-enter {
+	from {
+		opacity: 0;
+		transform: translateY(0.5rem);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+.toast-enter {
+	animation: toast-enter 0.18s ease-out;
+}
+
+/* Kaydirilabilir ama scrollbar'i gorunmez tutan yerler icin (sekme cubugu,
+   canvas vb.) - Windows'ta varsayilan scrollbar'in ok butonlari cirkin
+   duruyordu. Kaydirma islevi (tekerlek/touch/trackpad) etkilenmiyor. */
+.scrollbar-hidden {
+	scrollbar-width: none;
+	-ms-overflow-style: none;
+}
+
+.scrollbar-hidden::-webkit-scrollbar {
+	display: none;
 }
