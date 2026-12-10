@@ -10,3 +10,4 @@ rag-platform/audit/audit.db
 .clinerules/00-stack.md
 .DS_Store
 Thumbs.db
+*.log
