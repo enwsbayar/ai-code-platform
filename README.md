@@ -11,6 +11,12 @@ Everything runs locally: Postgres, Qdrant and Ollama. No code leaves the machine
 
 > **Status: prototype.** It was built and tested on single developer machines. See [Known limitations](#known-limitations) before using any part of it for real.
 
+<p align="center">
+  <img src="docs/canvas.png" alt="Project canvas in the manager panel: mobile-checkout and order-tracking are linked to their reference projects" width="860">
+</p>
+
+<p align="center"><sub>The manager panel. An arrow means "write code like that project". The panel is in Turkish, the people and projects in these screenshots are demo data.</sub></p>
+
 ## How it works
 
 ```
@@ -35,6 +41,20 @@ Everything runs locally: Postgres, Qdrant and Ollama. No code leaves the machine
 - **Cline fork**: adds an "Enterprise login" screen that signs in against the backend. Each provisioned project gets hook scripts in `.clinerules/hooks/`.
 - **Hooks**: `PreToolUse` / `PostToolUse` check every file write against the backend's permission rules and write it to the audit log. `UserPromptSubmit` injects RAG context from the reference project into every prompt.
 - **RAG platform**: indexes code and documents into Qdrant. Code is split by tree-sitter into functions and classes. Text uses semantic chunking. It serves retrieval over an HTTP API and as an MCP server (`search_codebase`, ...).
+
+### What a permission looks like
+
+Ece is a frontend developer. She can write in `FRONTEND/` and only read `BACKEND/`. She asked for one backend file, the manager approved it for a week, and the panel shows the exception:
+
+<p align="center">
+  <img src="docs/developer.png" alt="Developer panel listing projects with read and write badges" width="700">
+</p>
+
+Every write the agent tries is checked against these rules, and the answer goes to the audit log. Here Ece gets through on the approved file, while two other developers are denied outside their own folder:
+
+<p align="center">
+  <img src="docs/audit.png" alt="Audit log with allowed and denied file writes" width="860">
+</p>
 
 ### The reference-project flow
 
